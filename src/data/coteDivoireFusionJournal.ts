@@ -26,17 +26,17 @@ export const CI_CATALOGUE_FUSION_JOURNAL: readonly CatalogueFusionEntry[] = Obje
     keptTitle: 'Transfert Privé Aéroport Félix-Houphouët-Boigny ⇄ Abidjan',
     keptPriceXof: 25000,
     keptAddress: 'Hall Arrivées, Terminal 1, Aéroport International Félix-Houphouët-Boigny, Abidjan',
-    keptPhotoStatus: 'photo_verifiee',
+    keptPhotoStatus: 'photo_a_ajouter',
     hiddenId: 'ci-lot1-trans-aeroport-fhb-abidjan',
     hiddenTitle: 'Transfert Aéroport International Félix-Houphouët-Boigny (ABJ) ↔ Abidjan',
     hiddenPreviousStatus: 'published',
     hiddenNewStatus: 'draft',
     beforeSummary:
-      '2 fiches publiques pour le même transfert ABJ : ci-srv-transfert-aeroport-fhb (25 000 FCFA, vérifiée, photo Wikimedia) + ci-lot1-trans-aeroport-fhb-abidjan (à vérifier, tarif inconnu).',
+      '2 fiches publiques pour le même transfert ABJ : ci-srv-transfert-aeroport-fhb (25 000 FCFA, vérifiée) + ci-lot1-trans-aeroport-fhb-abidjan (à vérifier, tarif inconnu).',
     afterSummary:
-      '1 fiche publique conservée : ci-srv-transfert-aeroport-fhb (25 000 FCFA, photo vérifiée AERIA/Wikimedia intacte) ; ci-lot1-trans-aeroport-fhb-abidjan masquée en status="draft".',
+      '1 fiche publique conservée : ci-srv-transfert-aeroport-fhb (tarif fixe 25 000 FCFA intact ; photo passée en photo_a_ajouter lors du contrôle droits 2026-11-20) ; ci-lot1-trans-aeroport-fhb-abidjan masquée en status="draft".',
     reversible: true,
-    recordedAtIso: '2026-11-19',
+    recordedAtIso: '2026-11-20',
   },
   {
     index: 2,
@@ -84,7 +84,7 @@ export const CI_CATALOGUE_FUSION_JOURNAL: readonly CatalogueFusionEntry[] = Obje
     pairLabel: 'Maquis Le Val d’Isère / Le Maquis du Val (Abidjan)',
     keptId: 'ci-srv-resto-val-isere-zone4',
     keptTitle: 'Maquis Le Val d’Isère Zone 4 (Spécialités Ivoiriennes & Convivialité)',
-    keptPriceXof: 15000,
+    keptPriceXof: null,
     keptAddress: 'Rue du Docteur Blanchard, Zone 4C, Marcory, Abidjan',
     keptPhotoStatus: 'photo_a_ajouter',
     hiddenId: 'ci-lot1-rest-maquis-du-val',
@@ -92,11 +92,11 @@ export const CI_CATALOGUE_FUSION_JOURNAL: readonly CatalogueFusionEntry[] = Obje
     hiddenPreviousStatus: 'published',
     hiddenNewStatus: 'draft',
     beforeSummary:
-      '2 fiches maquis proches : ci-srv-resto-val-isere-zone4 (15 000 FCFA, vérifiée, Zone 4C Marcory) + ci-lot1-rest-maquis-du-val (à vérifier, adresse Cocody incertaine).',
+      '2 fiches maquis proches : ci-srv-resto-val-isere-zone4 (Zone 4C Marcory) + ci-lot1-rest-maquis-du-val (à vérifier, adresse Cocody incertaine).',
     afterSummary:
-      '1 fiche publique conservée : ci-srv-resto-val-isere-zone4 (15 000 FCFA vérifié intact, aucune donnée écrasée) ; ci-lot1-rest-maquis-du-val masquée en status="draft" avec adresse incertaine laissée « À vérifier » sans rien inventer.',
+      '1 fiche publique conservée : ci-srv-resto-val-isere-zone4 (passée à tarif « sur demande » après vérification tarifaire du 2026-11-20, adresse Zone 4C intacte) ; ci-lot1-rest-maquis-du-val masquée en status="draft" sans rien inventer.',
     reversible: true,
-    recordedAtIso: '2026-11-19',
+    recordedAtIso: '2026-11-20',
   },
   {
     index: 5,
@@ -106,17 +106,17 @@ export const CI_CATALOGUE_FUSION_JOURNAL: readonly CatalogueFusionEntry[] = Obje
     keptTitle: 'Village des Peintres & Tisserands de Fakaha (Korhogo)',
     keptPriceXof: 3000,
     keptAddress: 'Village de Fakaha, 30 km au sud de Korhogo',
-    keptPhotoStatus: 'photo_verifiee',
+    keptPhotoStatus: 'photo_a_ajouter',
     hiddenId: 'ci-lot1-shop-toiles-korhogo-waraniene',
     hiddenTitle: 'Toiles Peintes de Fakaha & Tisserands Sénoufo de Waraniéné (Korhogo)',
     hiddenPreviousStatus: 'published',
     hiddenNewStatus: 'draft',
     beforeSummary:
-      '2 fiches Fakaha / Korhogo : ci-site-tisserands-fakaha (3 000 FCFA, vérifiée, photo toile de Fakaha) + ci-lot1-shop-toiles-korhogo-waraniene (shopping, à vérifier).',
+      '2 fiches Fakaha / Korhogo : ci-site-tisserands-fakaha (3 000 FCFA, vérifiée) + ci-lot1-shop-toiles-korhogo-waraniene (shopping, à vérifier).',
     afterSummary:
-      '1 fiche publique conservée : ci-site-tisserands-fakaha (3 000 FCFA vérifié, adresse Fakaha et photo vérifiée intactes) ; ci-lot1-shop-toiles-korhogo-waraniene masquée en status="draft".',
+      '1 fiche publique conservée : ci-site-tisserands-fakaha (3 000 FCFA vérifié et adresse Fakaha intacts ; photo passée en photo_a_ajouter lors du contrôle droits 2026-11-20) ; ci-lot1-shop-toiles-korhogo-waraniene masquée en status="draft".',
     reversible: true,
-    recordedAtIso: '2026-11-19',
+    recordedAtIso: '2026-11-20',
   },
   {
     index: 6,

@@ -10,12 +10,15 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -30,10 +33,13 @@ import {
   PENDING_ASSISTANT_DRAFT_KEY,
   type AssistantDraftItinerary,
   type CatalogueItem,
+  type CommunityCommentDoc,
+  type CommunityPostDoc,
   type CulturalStoryDoc,
   type CurrencyCode,
   type DataOriginType,
   type EmergencyNumberEntry,
+  type ExplorerLastAdditionFeedback,
   type FolderExpenseEntry,
   type FolderShareDoc,
   type IdentityVerificationDoc,
@@ -67,7 +73,6 @@ import {
   CheckCircle2,
   Clock,
   Eye,
-  Globe2,
   Lock,
   ShieldCheck,
   X,
@@ -82,6 +87,7 @@ import {
   DEFAULT_EMERGENCY_NUMBERS_BJ,
   DEFAULT_PLATFORM_CONTENT,
 } from './data/amaroGovernanceDefaults';
+import { getPilotZoneCountry } from './data/pilotConventioningData';
 import { AmaroHeader, type AmaroTab } from './components/amaro/AmaroHeader';
 import type { ExplorerBookingExtras } from './components/amaro/ExplorerView';
 import type { LegalDocKey } from './components/amaro/LegalAndCharterModal';
@@ -90,14 +96,56 @@ import {
   createDefaultGuestGuidedDraft,
   type GuestGuidedStayDraft,
 } from './components/amaro/GuidedStayBuilder';
+import { CoteDivoireHomeShowcase } from './components/amaro/CoteDivoireHomeShowcase';
+import { ExplorerPageSkeleton } from './components/amaro/ExplorerSkeletons';
+import { COTE_DIVOIRE_COUNTRY_DEF } from './data/coteDivoireCountryDef';
+import { resolveItemEditorialImage } from './data/editorialMedia';
+import { setLoadedCountriesRegistry } from './data/lightCountriesRegistry';
+import { OfflineIndicator } from './components/amaro/PWAControls';
+import {
+  buildOfflineTravelSnapshot,
+  clearOfflineTravelSnapshot,
+  loadOfflineTravelSnapshot,
+  saveOfflineTravelSnapshot,
+  type OfflineTravelSnapshot,
+} from './lib/offlineTravelVault';
+import { GlobalServiceSearchModal } from './components/amaro/GlobalServiceSearchModal';
+import { PENDING_ASSISTANT_PACK_KEY } from './components/amaro/AssistantRescueView';
+import type { PartnerRegistrationInput } from './components/amaro/AmaroPartnersView';
 
 type AmaroRegistryModule = typeof import('./data/amaroRegistry');
 let cachedRegistryPromise: Promise<AmaroRegistryModule> | null = null;
+let cachedCiRegistryPromise: Promise<CatalogueItem[]> | null = null;
+
 function loadAmaroRegistry(): Promise<AmaroRegistryModule> {
   if (!cachedRegistryPromise) {
-    cachedRegistryPromise = import('./data/amaroRegistry');
+    cachedRegistryPromise = import('./data/amaroRegistry').then((mod) => {
+      setLoadedCountriesRegistry(mod.COUNTRIES_REGISTRY);
+      return mod;
+    });
   }
   return cachedRegistryPromise;
+}
+
+function loadCiRegistry(): Promise<CatalogueItem[]> {
+  if (!cachedCiRegistryPromise) {
+    cachedCiRegistryPromise = Promise.all([
+      import('./data/coteDivoireRegistry'),
+      import('./data/lot1CountriesCatalogueA'),
+    ]).then(([ciMod, lot1Mod]) => [
+      ...ciMod.COTE_DIVOIRE_PUBLIC_DIRECTORY,
+      ...lot1Mod.LOT1_CATALOGUE_A.filter((item) => item.countryCode === 'CI'),
+    ]);
+  }
+  return cachedCiRegistryPromise;
+}
+
+async function getCountriesForCode(countryCode: string) {
+  if ((countryCode || 'CI').toUpperCase() === 'CI') {
+    return [COTE_DIVOIRE_COUNTRY_DEF];
+  }
+  const mod = await loadAmaroRegistry();
+  return mod.COUNTRIES_REGISTRY;
 }
 
 const ExplorerView = lazy(() =>
@@ -135,11 +183,7 @@ const SharedFolderReadOnlyView = lazy(() =>
   }))
 );
 
-const LazyViewFallback = (
-  <div className="py-16 px-4 text-center text-sm text-slate-600 dark:text-slate-300">
-    Chargement de l’espace…
-  </div>
-);
+const LazyViewFallback = <ExplorerPageSkeleton />;
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'kayne3200@gmail.com';
 const REFERRAL_STORAGE_KEY = 'amaro_referral_attribution';
@@ -345,6 +389,24 @@ function AmaroPlatform() {
 
   // Auth & Cloud Connectivity State
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const lastSignedInUidRef = useRef<string | null>(null);
+  const pendingPaymentReturnRef = useRef<boolean>(false);
+  const [offlineSnapshot, setOfflineSnapshot] = useState<OfflineTravelSnapshot | null>(null);
+  const [forceJournalSubTabNonce, setForceJournalSubTabNonce] = useState<number>(0);
+  const [forceReservationsSubTabNonce, setForceReservationsSubTabNonce] = useState<number>(0);
+  const [forceAgendaSubTabNonce, setForceAgendaSubTabNonce] = useState<number>(0);
+  const [forceNotificationsNonce, setForceNotificationsNonce] = useState<number>(0);
+  const [lastValidatedStage, setLastValidatedStage] = useState<{
+    category: ServiceCategory;
+    nonce: number;
+  } | null>(null);
+  const [userReferralBinding, setUserReferralBinding] = useState<{
+    referredByCode: string | null;
+    referredPartnerId: string | null;
+    locked: boolean;
+  } | null>(null);
+  const referralBindAttemptRef = useRef<string>('');
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState<boolean>(false);
   const [isSigningIn] = useState<boolean>(false);
   const [hasAdminDoc, setHasAdminDoc] = useState<boolean>(false);
   const [firestoreProbe, setFirestoreProbe] = useState<{
@@ -356,28 +418,32 @@ function AmaroPlatform() {
 
   // Public & Shared Data
   const [publishedServices, setPublishedServices] = useState<CatalogueItem[]>([]);
+  const [isServicesLoading, setIsServicesLoading] = useState<boolean>(true);
   const [publicActiveStocks, setPublicActiveStocks] = useState<PilotStockDoc[]>([]);
+  const [isStocksLoading, setIsStocksLoading] = useState<boolean>(true);
   const [providerOffers, setProviderOffers] = useState<ProviderOfferDoc[]>([]);
   const [approvedStories, setApprovedStories] = useState<CulturalStoryDoc[]>([]);
   const [approvedReviews, setApprovedReviews] = useState<TravelerReviewDoc[]>([]);
+  const [lastExplorerAddition, setLastExplorerAddition] =
+    useState<ExplorerLastAdditionFeedback | null>(null);
+  const [communityPosts, setCommunityPosts] = useState<CommunityPostDoc[]>([]);
+  const [serverPublicCommunityPosts, setServerPublicCommunityPosts] = useState<CommunityPostDoc[]>([]);
+  const [adminAllCommunityPosts, setAdminAllCommunityPosts] = useState<CommunityPostDoc[]>([]);
+  const [likedPostIds, setLikedPostIds] = useState<Record<string, boolean>>({});
+  const checkedLikePostIdsRef = useRef<Set<string>>(new Set());
+  const checkedLikeUidRef = useRef<string>('');
+  const [commentsByPostId, setCommentsByPostId] = useState<
+    Record<string, CommunityCommentDoc[]>
+  >({});
+  const commentUnsubsRef = useRef<Record<string, () => void>>({});
+  const commentListenerOrderRef = useRef<string[]>([]);
   const [firestorePlatformContents, setFirestorePlatformContents] = useState<
     Record<string, PlatformContentDoc>
   >({});
   const [countrySetting, setCountrySetting] = useState<SystemSettingDoc | null>(null);
+  const [ciDirectory, setCiDirectory] = useState<CatalogueItem[] | null>(null);
   const [registryModule, setRegistryModule] = useState<AmaroRegistryModule | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    loadAmaroRegistry()
-      .then((mod) => {
-        if (!cancelled) setRegistryModule(mod);
-      })
-      .catch(() => {
-        // handled gracefully if offline
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const [isRegistryLoading, setIsRegistryLoading] = useState<boolean>(false);
   const [activeReferralCode, setActiveReferralCode] = useState<string | null>(() => {
     const existing = readValidStoredReferral(30);
     return existing?.code || null;
@@ -545,6 +611,11 @@ function AmaroPlatform() {
   const [adminIdentityByRes, setAdminIdentityByRes] = useState<
     Record<string, IdentityVerificationDoc>
   >({});
+  const [pendingBudgetOverride, setPendingBudgetOverride] = useState<{
+    res: ReservationDoc;
+    paymentDetails?: { paymentMethod?: string; transactionRef?: string };
+    message: string;
+  } | null>(null);
 
   const [adminPreviewCountryCode, setAdminPreviewCountryCode] = useState<string | null>(null);
 
@@ -601,6 +672,66 @@ function AmaroPlatform() {
     }
   }, [isAdmin, adminPreviewCountryCode]);
 
+  // Conditional bundle loading: keep CI Home ultra-lightweight; load CI catalogue on navigation;
+  // load full world directories ONLY for Admin or non-CI countries.
+  useEffect(() => {
+    const needsFullWorld =
+      isAdmin ||
+      activeTab === 'workspace' ||
+      selectedCountryCode !== 'CI' ||
+      Boolean(requestedUrlCountry && requestedUrlCountry !== 'CI');
+
+    if (needsFullWorld && !registryModule) {
+      let cancelled = false;
+      setIsRegistryLoading(true);
+      loadAmaroRegistry()
+        .then((mod) => {
+          if (!cancelled) setRegistryModule(mod);
+        })
+        .catch(() => {
+          // handled gracefully if offline
+        })
+        .finally(() => {
+          if (!cancelled) setIsRegistryLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const needsCiCatalogue =
+      !registryModule &&
+      ciDirectory === null &&
+      (entryMode !== 'home' || activeTab !== 'explorer' || Boolean(authUser));
+
+    if (needsCiCatalogue) {
+      let cancelled = false;
+      setIsRegistryLoading(true);
+      loadCiRegistry()
+        .then((items) => {
+          if (!cancelled) setCiDirectory(items);
+        })
+        .catch(() => {
+          // handled gracefully if offline
+        })
+        .finally(() => {
+          if (!cancelled) setIsRegistryLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [
+    activeTab,
+    authUser,
+    ciDirectory,
+    entryMode,
+    isAdmin,
+    registryModule,
+    requestedUrlCountry,
+    selectedCountryCode,
+  ]);
+
   // Enforce URL country lock dynamically when states or admin privileges change
   useEffect(() => {
     if (requestedUrlCountry) {
@@ -656,6 +787,8 @@ function AmaroPlatform() {
     setAdminPreviewCountryCode(null);
     setRequestedUrlCountry(null);
     setLockedAttemptCode(null);
+    setLastExplorerAddition(null);
+    setExplorerJump(null);
     setEntryMode('home');
     setActiveTab('explorer');
     try {
@@ -775,6 +908,57 @@ function AmaroPlatform() {
     setActiveReferralCode(currentStored?.code || null);
   }, [countrySetting?.attributionModel, countrySetting?.attributionWindowDays]);
 
+  const handleReferralCodeChange = useCallback((rawCode: string) => {
+    const clean = String(rawCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (!clean) {
+      setActiveReferralCode(null);
+      try {
+        localStorage.removeItem(REFERRAL_STORAGE_KEY);
+      } catch {
+        // ignore storage restrictions
+      }
+      return;
+    }
+    setActiveReferralCode(clean);
+    try {
+      const next: StoredReferralAttribution = {
+        code: clean,
+        capturedAt: Date.now(),
+      };
+      localStorage.setItem(REFERRAL_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  // Capture ?payment_ref= return from payment gateway checkout, clean URL & open Mon séjour
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const paymentRef = (url.searchParams.get('payment_ref') || '').trim();
+      if (paymentRef) {
+        url.searchParams.delete('payment_ref');
+        window.history.replaceState({}, '', url.toString());
+        pendingPaymentReturnRef.current = true;
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pendingPaymentReturnRef.current || !authUser?.uid) return;
+    pendingPaymentReturnRef.current = false;
+    setEntryMode('country');
+    setActiveTab('journey');
+    showToast(
+      'Retour de paiement enregistré : vérifiez le statut actualisé et votre reçu dans Mon séjour.'
+    );
+  }, [authUser?.uid, showToast]);
+
   const runFirestoreProbe = useCallback(async () => {
     const res = await verifyFirestoreConnectivity();
     setFirestoreProbe(res);
@@ -792,10 +976,37 @@ function AmaroPlatform() {
     }
   }, []);
 
+  // A4: Always open every tab / mode / country view at the very top of the screen
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [activeTab, entryMode, selectedCountryCode, explorerJump?.nonce]);
+
+  const refreshCommunityPostsServer = useCallback(async (includeAllForAdmin = false) => {
+    try {
+      const pubRes = await fetch('/api/amaro/community-posts');
+      const pubData = await pubRes.json().catch(() => ({}));
+      if (pubRes.ok && Array.isArray(pubData?.posts)) {
+        setServerPublicCommunityPosts(pubData.posts as CommunityPostDoc[]);
+      }
+      if (includeAllForAdmin) {
+        const admRes = await authorizedFetch('/api/amaro/community-posts?all=1');
+        const admData = await admRes.json().catch(() => ({}));
+        if (admRes.ok && Array.isArray(admData?.posts)) {
+          setAdminAllCommunityPosts(admData.posts as CommunityPostDoc[]);
+        }
+      }
+    } catch {
+      // Non-blocking: Firestore snapshot remains active
+    }
+  }, []);
+
   // Boot: verify Cloud Firestore connectivity, fetch server currency rates & structured offers
   useEffect(() => {
     void runFirestoreProbe();
     void refreshProviderOffers();
+    void refreshCommunityPostsServer(false);
     fetch('/api/amaro/rates')
       .then((r) => r.json())
       .then((json) => {
@@ -804,17 +1015,31 @@ function AmaroPlatform() {
       .catch(() => {
         // Handled gracefully by BCEAO fallback in UI
       });
-  }, [runFirestoreProbe, refreshProviderOffers]);
+  }, [runFirestoreProbe, refreshProviderOffers, refreshCommunityPostsServer]);
 
   // Auth state listener + automatic initial user document bootstrap
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        if (lastSignedInUidRef.current) {
+          clearOfflineTravelSnapshot(lastSignedInUidRef.current);
+          lastSignedInUidRef.current = null;
+        }
+        setOfflineSnapshot(null);
+      } else {
+        lastSignedInUidRef.current = user.uid;
+        const cached = loadOfflineTravelSnapshot(user.uid);
+        if (cached) setOfflineSnapshot(cached);
+      }
       setAuthUser(user);
       if (!user) {
         setUserPublic(null);
         setUserPrivate(null);
         setUserSavedPrefs(null);
         setHasAdminDoc(false);
+        setUserReferralBinding(null);
+        referralBindAttemptRef.current = '';
+        setAdminAllCommunityPosts([]);
         setFolders([]);
         setSelectedFolderIdState('');
         setFolderItems([]);
@@ -881,11 +1106,12 @@ function AmaroPlatform() {
     return () => unsub();
   }, []);
 
-  // Public real-time listeners (Published Services, Stories, Reviews, Platform Content, Settings BJ, Pilot Stocks)
+  // Public real-time listeners (Bounded with limit() to control mobile bandwidth & Firestore reads)
   useEffect(() => {
     const qServices = query(
       collection(db, 'services'),
-      where('status', '==', 'published')
+      where('status', '==', 'published'),
+      limit(250)
     );
     const unsubServices = onSnapshot(
       qServices,
@@ -895,13 +1121,18 @@ function AmaroPlatform() {
           ...(d.data() as Omit<CatalogueItem, 'id'>),
         }));
         setPublishedServices(list);
+        setIsServicesLoading(false);
       },
-      (err) => reportFirestoreListenerError(err, OperationType.LIST, 'services')
+      (err) => {
+        reportFirestoreListenerError(err, OperationType.LIST, 'services');
+        setIsServicesLoading(false);
+      }
     );
 
     const qStories = query(
       collection(db, 'cultural_stories'),
-      where('moderationStatus', '==', 'approved')
+      where('moderationStatus', '==', 'approved'),
+      limit(50)
     );
     const unsubStories = onSnapshot(
       qStories,
@@ -918,7 +1149,8 @@ function AmaroPlatform() {
 
     const qReviews = query(
       collection(db, 'traveler_reviews'),
-      where('moderationStatus', '==', 'approved')
+      where('moderationStatus', '==', 'approved'),
+      limit(60)
     );
     const unsubReviews = onSnapshot(
       qReviews,
@@ -938,7 +1170,7 @@ function AmaroPlatform() {
     );
 
     const unsubPlatformContent = onSnapshot(
-      collection(db, 'platform_content'),
+      query(collection(db, 'platform_content'), limit(40)),
       (snap) => {
         const map: Record<string, PlatformContentDoc> = {};
         for (const d of snap.docs) {
@@ -993,7 +1225,8 @@ function AmaroPlatform() {
 
     const qActiveStocks = query(
       collection(db, 'pilot_stocks'),
-      where('status', '==', 'active')
+      where('status', '==', 'active'),
+      limit(100)
     );
     const unsubStocks = onSnapshot(
       qActiveStocks,
@@ -1008,19 +1241,124 @@ function AmaroPlatform() {
             } as PilotStockDoc;
           })
         );
+        setIsStocksLoading(false);
       },
-      (err) => reportFirestoreListenerError(err, OperationType.LIST, 'pilot_stocks')
+      (err) => {
+        reportFirestoreListenerError(err, OperationType.LIST, 'pilot_stocks');
+        setIsStocksLoading(false);
+      }
     );
 
+    const qCommunityPosts = query(
+      collection(db, 'community_posts'),
+      where('moderationStatus', '==', 'approved'),
+      limit(30)
+    );
+    const unsubCommunityPosts = onSnapshot(
+      qCommunityPosts,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => {
+            const raw = d.data() as any;
+            return {
+              id: d.id,
+              authorId: String(raw.authorId || ''),
+              authorName: String(raw.authorName || 'Voyageur AMARO'),
+              countryCode: String(raw.countryCode || 'CI'),
+              cityId: String(raw.cityId || 'abidjan'),
+              siteOrPlace: String(raw.siteOrPlace || ''),
+              title: String(raw.title || ''),
+              content: String(raw.content || ''),
+              photoDataUrl: String(raw.photoDataUrl || ''),
+              likesCount: Number(raw.likesCount || 0),
+              commentsCount: Number(raw.commentsCount || 0),
+              moderationStatus:
+                raw.moderationStatus === 'rejected'
+                  ? 'rejected'
+                  : raw.moderationStatus === 'pending'
+                  ? 'pending'
+                  : 'approved',
+              isPublicCarnet: Boolean(raw.isPublicCarnet),
+              sourceFolderId: raw.sourceFolderId ? String(raw.sourceFolderId) : undefined,
+              revoked: Boolean(raw.revoked),
+              createdAtIso: formatFirestoreIso(raw.createdAt),
+            } as CommunityPostDoc;
+          })
+          .filter((p) => !p.revoked && p.moderationStatus === 'approved');
+        list.sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+        setCommunityPosts(list);
+      },
+      (err) => reportFirestoreListenerError(err, OperationType.LIST, 'community_posts')
+    );
+
+    const loadingSafetyTimer = window.setTimeout(() => {
+      setIsServicesLoading(false);
+      setIsStocksLoading(false);
+    }, 4500);
+
     return () => {
+      window.clearTimeout(loadingSafetyTimer);
       unsubServices();
       unsubStories();
       unsubReviews();
       unsubPlatformContent();
       unsubSettings();
       unsubStocks();
+      unsubCommunityPosts();
+      Object.values(commentUnsubsRef.current).forEach((fn) => fn());
+      commentUnsubsRef.current = {};
+      commentListenerOrderRef.current = [];
     };
   }, []);
+
+  // Load current user's likes ONLY for newly visible community posts (eliminates N+1 burst on post updates)
+  useEffect(() => {
+    if (!authUser?.uid || !hasFirestoreSession) {
+      checkedLikeUidRef.current = '';
+      checkedLikePostIdsRef.current.clear();
+      setLikedPostIds({});
+      return;
+    }
+    const uid = authUser.uid;
+    if (checkedLikeUidRef.current !== uid) {
+      checkedLikeUidRef.current = uid;
+      checkedLikePostIdsRef.current.clear();
+      setLikedPostIds({});
+    }
+    const uncheckedPosts = communityPosts.filter(
+      (post) => !checkedLikePostIdsRef.current.has(post.id)
+    );
+    if (uncheckedPosts.length === 0) return;
+
+    let cancelled = false;
+    void Promise.all(
+      uncheckedPosts.map(async (post) => {
+        try {
+          const snap = await getDoc(doc(db, 'community_posts', post.id, 'likes', uid));
+          checkedLikePostIdsRef.current.add(post.id);
+          return [post.id, snap.exists()] as const;
+        } catch {
+          return [post.id, false] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      setLikedPostIds((prev) => {
+        const next = { ...prev };
+        for (const [postId, liked] of entries) {
+          if (liked) {
+            next[postId] = true;
+          } else {
+            delete next[postId];
+          }
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.uid, communityPosts, hasFirestoreSession]);
 
   // Authenticated user real-time listeners
   useEffect(() => {
@@ -1075,6 +1413,9 @@ function AmaroPlatform() {
             dietaryNotes: d.dietaryNotes || '',
             favoriteInterests: Array.isArray(d.favoriteInterests) ? d.favoriteInterests : [],
             muteNonEssentialNotifications: Boolean(d.muteNonEssentialNotifications),
+            notifyEmail: typeof d.notifyEmail === 'boolean' ? d.notifyEmail : true,
+            notifySms: typeof d.notifySms === 'boolean' ? d.notifySms : true,
+            notifyWhatsapp: typeof d.notifyWhatsapp === 'boolean' ? d.notifyWhatsapp : true,
             phoneNumberDeclared: d.phoneNumberDeclared || '',
             phoneVerified: Boolean(d.phoneVerified),
             updatedAtIso: formatFirestoreIso(d.updatedAt),
@@ -1093,7 +1434,7 @@ function AmaroPlatform() {
     );
 
     const unsubFolders = onSnapshot(
-      query(collection(db, 'journey_folders'), where('ownerId', '==', uid)),
+      query(collection(db, 'journey_folders'), where('ownerId', '==', uid), limit(50)),
       (snap) => {
         const list: JourneyFolderDoc[] = snap.docs.map((d) => ({
           id: d.id,
@@ -1124,7 +1465,7 @@ function AmaroPlatform() {
     );
 
     const unsubFolderShares = onSnapshot(
-      query(collection(db, 'folder_shares'), where('ownerId', '==', uid)),
+      query(collection(db, 'folder_shares'), where('ownerId', '==', uid), limit(50)),
       (snap) => {
         setFolderShares(
           snap.docs.map((d) => {
@@ -1142,7 +1483,7 @@ function AmaroPlatform() {
     );
 
     const unsubMyReviews = onSnapshot(
-      query(collection(db, 'traveler_reviews'), where('clientId', '==', uid)),
+      query(collection(db, 'traveler_reviews'), where('clientId', '==', uid), limit(50)),
       (snap) => {
         setMyTravelerReviews(
           snap.docs.map((d) => {
@@ -1159,7 +1500,7 @@ function AmaroPlatform() {
     );
 
     const unsubClientRes = onSnapshot(
-      query(collection(db, 'reservations'), where('clientId', '==', uid)),
+      query(collection(db, 'reservations'), where('clientId', '==', uid), limit(100)),
       (snap) => {
         setClientReservations(
           snap.docs.map((d) => ({
@@ -1172,7 +1513,7 @@ function AmaroPlatform() {
     );
 
     const unsubProvRes = onSnapshot(
-      query(collection(db, 'reservations'), where('providerOwnerId', '==', uid)),
+      query(collection(db, 'reservations'), where('providerOwnerId', '==', uid), limit(100)),
       (snap) => {
         setProviderReservations(
           snap.docs.map((d) => ({
@@ -1185,7 +1526,7 @@ function AmaroPlatform() {
     );
 
     const unsubNotifs = onSnapshot(
-      query(collection(db, 'notifications'), where('recipientId', '==', uid)),
+      query(collection(db, 'notifications'), where('recipientId', '==', uid), limit(60)),
       (snap) => {
         setNotifications(
           snap.docs.map((d) => ({
@@ -1198,7 +1539,7 @@ function AmaroPlatform() {
     );
 
     const unsubMyProvider = onSnapshot(
-      query(collection(db, 'providers'), where('ownerId', '==', uid)),
+      query(collection(db, 'providers'), where('ownerId', '==', uid), limit(5)),
       (snap) => {
         const first = snap.docs[0];
         if (first) {
@@ -1214,7 +1555,7 @@ function AmaroPlatform() {
     );
 
     const unsubMyServices = onSnapshot(
-      query(collection(db, 'services'), where('ownerId', '==', uid)),
+      query(collection(db, 'services'), where('ownerId', '==', uid), limit(100)),
       (snap) => {
         setMyServices(
           snap.docs.map((d) => ({
@@ -1230,7 +1571,8 @@ function AmaroPlatform() {
       query(
         collection(db, 'provider_thank_yous'),
         where('providerOwnerId', '==', uid),
-        where('status', '==', 'transmitted_to_provider')
+        where('status', '==', 'transmitted_to_provider'),
+        limit(50)
       ),
       (snap) => {
         setProviderThankYous(
@@ -1248,7 +1590,7 @@ function AmaroPlatform() {
     );
 
     const unsubMyPartner = onSnapshot(
-      query(collection(db, 'partners'), where('ownerId', '==', uid)),
+      query(collection(db, 'partners'), where('ownerId', '==', uid), limit(5)),
       (snap) => {
         const first = snap.docs[0];
         if (first) {
@@ -1264,7 +1606,7 @@ function AmaroPlatform() {
     );
 
     const unsubMyReferrals = onSnapshot(
-      query(collection(db, 'partner_referrals'), where('partnerOwnerId', '==', uid)),
+      query(collection(db, 'partner_referrals'), where('partnerOwnerId', '==', uid), limit(100)),
       (snap) => {
         setMyReferrals(
           snap.docs.map((d) => ({
@@ -1277,7 +1619,7 @@ function AmaroPlatform() {
     );
 
     const unsubClientIdentity = onSnapshot(
-      query(collection(db, 'identity_verifications'), where('clientId', '==', uid)),
+      query(collection(db, 'identity_verifications'), where('clientId', '==', uid), limit(60)),
       (snap) => {
         const map: Record<string, IdentityVerificationDoc> = {};
         for (const d of snap.docs) {
@@ -1292,7 +1634,7 @@ function AmaroPlatform() {
     );
 
     const unsubProviderIdentity = onSnapshot(
-      query(collection(db, 'identity_verifications'), where('providerOwnerId', '==', uid)),
+      query(collection(db, 'identity_verifications'), where('providerOwnerId', '==', uid), limit(60)),
       (snap) => {
         const map: Record<string, IdentityVerificationDoc> = {};
         for (const d of snap.docs) {
@@ -1369,7 +1711,8 @@ function AmaroPlatform() {
     }
     const qItems = query(
       collection(db, 'journey_folders', selectedFolderId, 'items'),
-      where('ownerId', '==', authUser.uid)
+      where('ownerId', '==', authUser.uid),
+      limit(200)
     );
     const unsubItems = onSnapshot(
       qItems,
@@ -1391,7 +1734,8 @@ function AmaroPlatform() {
 
     const qJournal = query(
       collection(db, 'journey_folders', selectedFolderId, 'journal'),
-      where('ownerId', '==', authUser.uid)
+      where('ownerId', '==', authUser.uid),
+      limit(150)
     );
     const unsubJournal = onSnapshot(
       qJournal,
@@ -1445,7 +1789,8 @@ function AmaroPlatform() {
 
     const qExpenses = query(
       collection(db, 'journey_folders', selectedFolderId, 'expenses'),
-      where('ownerId', '==', authUser.uid)
+      where('ownerId', '==', authUser.uid),
+      limit(150)
     );
     const unsubExpenses = onSnapshot(
       qExpenses,
@@ -1485,7 +1830,7 @@ function AmaroPlatform() {
     }
 
     const u0 = onSnapshot(
-      collection(db, 'services'),
+      query(collection(db, 'services'), limit(400)),
       (snap) => {
         setAllCatalogueServices(
           snap.docs.map((d) => ({
@@ -1498,7 +1843,7 @@ function AmaroPlatform() {
     );
 
     const u1 = onSnapshot(
-      collection(db, 'providers'),
+      query(collection(db, 'providers'), limit(250)),
       (snap) => {
         setAllProviders(
           snap.docs.map((d) => ({
@@ -1511,7 +1856,7 @@ function AmaroPlatform() {
     );
 
     const u2 = onSnapshot(
-      collection(db, 'reservations'),
+      query(collection(db, 'reservations'), limit(250)),
       (snap) => {
         setAllReservations(
           snap.docs.map((d) => ({
@@ -1524,7 +1869,7 @@ function AmaroPlatform() {
     );
 
     const uFolders = onSnapshot(
-      collection(db, 'journey_folders'),
+      query(collection(db, 'journey_folders'), limit(200)),
       (snap) => {
         setAllFolders(
           snap.docs.map((d) => ({
@@ -1537,7 +1882,7 @@ function AmaroPlatform() {
     );
 
     const u3 = onSnapshot(
-      collection(db, 'cultural_stories'),
+      query(collection(db, 'cultural_stories'), limit(100)),
       (snap) => {
         setAllStories(
           snap.docs.map((d) => ({
@@ -1550,7 +1895,7 @@ function AmaroPlatform() {
     );
 
     const uReviews = onSnapshot(
-      collection(db, 'traveler_reviews'),
+      query(collection(db, 'traveler_reviews'), limit(150)),
       (snap) => {
         setAllReviews(
           snap.docs.map((d) => {
@@ -1567,7 +1912,7 @@ function AmaroPlatform() {
     );
 
     const uThanks = onSnapshot(
-      collection(db, 'provider_thank_yous'),
+      query(collection(db, 'provider_thank_yous'), limit(150)),
       (snap) => {
         setAllThankYous(
           snap.docs.map((d) => {
@@ -1584,7 +1929,7 @@ function AmaroPlatform() {
     );
 
     const uAdmins = onSnapshot(
-      collection(db, 'admins'),
+      query(collection(db, 'admins'), limit(50)),
       (snap) => {
         setAdminsList(
           snap.docs.map((d) => ({
@@ -1597,7 +1942,7 @@ function AmaroPlatform() {
     );
 
     const u4 = onSnapshot(
-      collection(db, 'audit_logs'),
+      query(collection(db, 'audit_logs'), limit(120)),
       (snap) => {
         setAuditLogs(
           snap.docs.map((d) => ({
@@ -1610,7 +1955,7 @@ function AmaroPlatform() {
     );
 
     const u5 = onSnapshot(
-      collection(db, 'partners'),
+      query(collection(db, 'partners'), limit(200)),
       (snap) => {
         setAllPartners(
           snap.docs.map((d) => ({
@@ -1623,7 +1968,7 @@ function AmaroPlatform() {
     );
 
     const u6 = onSnapshot(
-      collection(db, 'partner_referrals'),
+      query(collection(db, 'partner_referrals'), limit(250)),
       (snap) => {
         setAllReferrals(
           snap.docs.map((d) => ({
@@ -1636,7 +1981,7 @@ function AmaroPlatform() {
     );
 
     const u7 = onSnapshot(
-      collection(db, 'identity_verifications'),
+      query(collection(db, 'identity_verifications'), limit(150)),
       (snap) => {
         const map: Record<string, IdentityVerificationDoc> = {};
         for (const d of snap.docs) {
@@ -1651,7 +1996,7 @@ function AmaroPlatform() {
     );
 
     const u8 = onSnapshot(
-      collection(db, 'pilot_partners'),
+      query(collection(db, 'pilot_partners'), limit(200)),
       (snap) => {
         setAdminPilotPartners(
           snap.docs.map((d) => {
@@ -1668,7 +2013,7 @@ function AmaroPlatform() {
     );
 
     const u9 = onSnapshot(
-      collection(db, 'pilot_stocks'),
+      query(collection(db, 'pilot_stocks'), limit(200)),
       (snap) => {
         setAdminPilotStocks(
           snap.docs.map((d) => {
@@ -1685,7 +2030,11 @@ function AmaroPlatform() {
     );
 
     const u10 = onSnapshot(
-      query(collection(db, 'notifications'), where('recipientId', '==', 'admin-inbox')),
+      query(
+        collection(db, 'notifications'),
+        where('recipientId', '==', 'admin-inbox'),
+        limit(80)
+      ),
       (snap) => {
         setAdminInboxNotifications(
           snap.docs.map((d) => ({
@@ -1750,11 +2099,76 @@ function AmaroPlatform() {
   useEffect(() => {
     if (isAdmin) {
       void refreshAdminProviderPrivateMap();
+      void refreshCommunityPostsServer(true);
     } else {
       setAdminProviderPrivateMap({});
       setAdminInboxNotifications([]);
+      setAdminAllCommunityPosts([]);
     }
-  }, [isAdmin, allProviders.length, refreshAdminProviderPrivateMap]);
+  }, [isAdmin, allProviders.length, refreshAdminProviderPrivateMap, refreshCommunityPostsServer]);
+
+  // D6: Fetch referral binding and automatically bind signup referral code once after registration
+  useEffect(() => {
+    if (!authUser?.uid || !hasFirestoreSession) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await authorizedFetch('/api/amaro/auth/my-referral');
+        const data = await res.json().catch(() => ({}));
+        if (cancelled || !res.ok) return;
+        const binding = {
+          referredByCode: data?.referredByCode || null,
+          referredPartnerId: data?.referredPartnerId || null,
+          locked: Boolean(data?.locked),
+        };
+        setUserReferralBinding(binding);
+        if (binding.locked || !activeReferralCode) return;
+        const attemptKey = `${authUser.uid}::${activeReferralCode}`;
+        if (referralBindAttemptRef.current === attemptKey) return;
+        referralBindAttemptRef.current = attemptKey;
+        const bindRes = await authorizedFetch('/api/amaro/auth/bind-referral', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ referralCode: activeReferralCode }),
+        });
+        const bindData = await bindRes.json().catch(() => ({}));
+        if (cancelled) return;
+        if (bindRes.ok && bindData?.referredByCode) {
+          setUserReferralBinding({
+            referredByCode: bindData.referredByCode,
+            referredPartnerId: bindData.referredPartnerId || null,
+            locked: true,
+          });
+          showToast(
+            `Code parrainage ${bindData.referredByCode} associé définitivement à votre compte AMARO.`
+          );
+        } else if (bindRes.status === 400 || bindRes.status === 404 || bindRes.status === 409) {
+          handleReferralCodeChange('');
+          if (bindData?.error && String(bindData.error).toLowerCase().includes('auto-parrainage')) {
+            showToast(bindData.error);
+          }
+        }
+      } catch {
+        // Non-blocking lookup
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.uid, hasFirestoreSession, activeReferralCode, handleReferralCodeChange, showToast]);
+
+  const mergedCommunityPosts = useMemo(() => {
+    const byId = new Map<string, CommunityPostDoc>();
+    for (const p of serverPublicCommunityPosts) {
+      if (!p.revoked && p.moderationStatus === 'approved') byId.set(p.id, p);
+    }
+    for (const p of communityPosts) {
+      if (!p.revoked && p.moderationStatus === 'approved') byId.set(p.id, p);
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      String(b.createdAtIso || '').localeCompare(String(a.createdAtIso || ''))
+    );
+  }, [communityPosts, serverPublicCommunityPosts]);
 
   // Combined Catalogue (Strict public published items only; Bloc 5.8 hides demo unless includeDemoData === true)
   const combinedCatalogue = useMemo(() => {
@@ -1764,7 +2178,7 @@ function AmaroPlatform() {
         overriddenIds.add(s.id);
       }
     }
-    const staticDirectories = registryModule?.ALL_PUBLIC_DIRECTORIES || [];
+    const staticDirectories = registryModule?.ALL_PUBLIC_DIRECTORIES || ciDirectory || [];
     const demoDirectory = registryModule?.DEMO_REFERENCE_CATALOGUE || [];
     const mergedPublished = publishedServices.map((s) => {
       const staticMatch = staticDirectories.find((b) => b.id === s.id);
@@ -1795,12 +2209,12 @@ function AmaroPlatform() {
       uniqueItems.push(item);
     }
     return uniqueItems;
-  }, [allCatalogueServices, countrySetting?.includeDemoData, publishedServices, registryModule]);
+  }, [allCatalogueServices, ciDirectory, countrySetting?.includeDemoData, publishedServices, registryModule]);
 
   // Admin-only full catalogue view (includes draft/archived overrides & static drafts so Admin can manage or re-publish hidden items)
   const adminExpandedCatalogue = useMemo(() => {
     if (!isAdmin) return combinedCatalogue;
-    const staticDirectories = registryModule?.ALL_PUBLIC_DIRECTORIES || [];
+    const staticDirectories = registryModule?.ALL_PUBLIC_DIRECTORIES || ciDirectory || [];
     const byId = new Map<string, CatalogueItem>();
     for (const item of combinedCatalogue) {
       byId.set(item.id, item);
@@ -1819,7 +2233,7 @@ function AmaroPlatform() {
       });
     }
     return Array.from(byId.values());
-  }, [allCatalogueServices, combinedCatalogue, isAdmin, registryModule]);
+  }, [allCatalogueServices, ciDirectory, combinedCatalogue, isAdmin, registryModule]);
 
   // Merged Platform Content (Defaults + Firestore Admin Overrides)
   const platformContentMap = useMemo(() => {
@@ -1847,7 +2261,7 @@ function AmaroPlatform() {
       return DEFAULT_EMERGENCY_NUMBERS_BJ;
     }
 
-    const registries = registryModule?.COUNTRIES_REGISTRY || [];
+    const registries = registryModule?.COUNTRIES_REGISTRY || [COTE_DIVOIRE_COUNTRY_DEF];
     const activeDef =
       registries.find((c) => c.code === selectedCountryCode) ||
       registries.find((c) => c.code === 'CI');
@@ -1892,6 +2306,49 @@ function AmaroPlatform() {
     [folders, selectedFolderId]
   );
 
+  // Maintain per-UID offline travel vault (Carnet Hors-Ligne) synced with current folder & emergency info
+  useEffect(() => {
+    if (!authUser?.uid) return;
+    if (!activeFolder && emergencyNumbers.length === 0) return;
+
+    const registries = registryModule?.COUNTRIES_REGISTRY || [COTE_DIVOIRE_COUNTRY_DEF];
+    const activeCountryObj =
+      registries.find((c) => c.code === selectedCountryCode) ||
+      registries.find((c) => c.code === 'CI') ||
+      COTE_DIVOIRE_COUNTRY_DEF;
+
+    const folderReservations = activeFolder
+      ? clientReservations.filter((r) => r.folderId === activeFolder.id)
+      : clientReservations;
+
+    const titleById = new Map<string, string>();
+    for (const item of combinedCatalogue) {
+      titleById.set(item.id, item.title);
+    }
+
+    const snapshot = buildOfflineTravelSnapshot({
+      uid: authUser.uid,
+      countryCode: selectedCountryCode,
+      countryName: activeCountryObj.nameFr,
+      emergencyNumbers,
+      activeFolder,
+      folderItems,
+      folderReservations,
+      resolveServiceTitle: (serviceId) => titleById.get(serviceId) || serviceId,
+    });
+    saveOfflineTravelSnapshot(authUser.uid, snapshot);
+    setOfflineSnapshot(snapshot);
+  }, [
+    authUser?.uid,
+    activeFolder,
+    folderItems,
+    clientReservations,
+    emergencyNumbers,
+    selectedCountryCode,
+    combinedCatalogue,
+    registryModule,
+  ]);
+
   // Smart Dynamic Primary CTA
   const smartJourneyCtaLabel = useMemo(() => {
     if (!authUser || folders.length === 0 || !activeFolder) {
@@ -1923,9 +2380,11 @@ function AmaroPlatform() {
   }, []);
 
   const handleSignOut = useCallback(async () => {
+    clearOfflineTravelSnapshot(authUser?.uid || lastSignedInUidRef.current);
+    setOfflineSnapshot(null);
     await signOut(auth);
-    showToast('Session déconnectée.');
-  }, [showToast]);
+    showToast('Session déconnectée et cache hors-ligne effacé.');
+  }, [authUser?.uid, showToast]);
 
   const createInternalNotification = async (
     recipientId: string,
@@ -1981,7 +2440,7 @@ function AmaroPlatform() {
       }
 
       const folderId = makeSafeId('folder');
-      const { COUNTRIES_REGISTRY: loadedCountries } = await loadAmaroRegistry();
+      const loadedCountries = await getCountriesForCode(selectedCountryCode);
       const activeCountryDef =
         loadedCountries.find((c) => c.code === selectedCountryCode) ||
         loadedCountries.find((c) => c.code === 'CI') ||
@@ -2105,6 +2564,45 @@ function AmaroPlatform() {
     }
   }, [authUser?.uid, handleApplyAssistantDraft, hasFirestoreSession]);
 
+  // Automatically finalize a pending 3-pack booking saved before sign-in
+  const pendingPackBookedRef = useRef<string>('');
+  useEffect(() => {
+    if (!authUser?.uid || !authUser.emailVerified || !hasFirestoreSession) return;
+    if (pendingPackBookedRef.current === authUser.uid) return;
+    try {
+      const raw = sessionStorage.getItem(PENDING_ASSISTANT_PACK_KEY);
+      if (!raw) return;
+      pendingPackBookedRef.current = authUser.uid;
+      sessionStorage.removeItem(PENDING_ASSISTANT_PACK_KEY);
+      const parsed = JSON.parse(raw);
+      void (async () => {
+        try {
+          const res = await authorizedFetch('/api/amaro/assistant/book-pack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parsed),
+          });
+          const body = await res.json();
+          if (res.ok && body?.folderId) {
+            setSelectedFolderId(String(body.folderId));
+            setEntryMode('country');
+            setActiveTab('journey');
+            setForceReservationsSubTabNonce((n) => n + 1);
+            showToast(
+              `Votre pack a généré ${body.reservationsCount || ''} réservation(s) prête(s) à valider et payer.`
+            );
+          } else if (body?.error) {
+            showToast(body.error);
+          }
+        } catch {
+          showToast('Reconnectez-vous et relancez la confirmation du pack.');
+        }
+      })();
+    } catch {
+      // ignore malformed pending pack
+    }
+  }, [authUser?.uid, authUser?.emailVerified, hasFirestoreSession, setSelectedFolderId, showToast]);
+
   // Automatically sync local guest guided draft into Firestore upon sign-in (ref-guarded against duplicates)
   const guestGuidedRestoredRef = useRef<string>('');
   useEffect(() => {
@@ -2199,7 +2697,7 @@ function AmaroPlatform() {
     if (!authUser?.uid) throw new Error('Non authentifié');
 
     const newFolderId = makeSafeId('folder');
-    const { COUNTRIES_REGISTRY: loadedCountries } = await loadAmaroRegistry();
+    const loadedCountries = await getCountriesForCode(selectedCountryCode);
     const activeCountryDef =
       loadedCountries.find((c) => c.code === selectedCountryCode) ||
       loadedCountries.find((c) => c.code === 'CI') ||
@@ -2247,31 +2745,29 @@ function AmaroPlatform() {
     dailyBudget: number;
     currency: CurrencyCode;
     preferencesNotes: string;
+    arrivalFlightTime?: string;
+    returnFlightTime?: string;
   }) => {
     if (!authUser?.uid) return;
-    const folderId = makeSafeId('folder');
     try {
-      await setDoc(doc(db, 'journey_folders', folderId), {
-        ownerId: authUser.uid,
-        title: payload.title.slice(0, 135),
-        countryCode: payload.countryCode,
-        primaryCityId: payload.primaryCityId,
-        startDate: payload.startDate,
-        endDate: payload.endDate,
-        travelersCount: Math.max(1, Math.min(50, Math.round(payload.travelersCount))),
-        totalBudget: Math.max(0, Number(payload.totalBudget)),
-        dailyBudget: Math.max(0, Number(payload.dailyBudget)),
-        currency: payload.currency,
-        preferencesNotes: payload.preferencesNotes.slice(0, 950),
-        status: 'planning',
-        dossierFeeStatus: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const resp = await authorizedFetch('/api/amaro/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
-      setSelectedFolderId(folderId);
-      showToast('Dossier de Voyage créé et synchronisé.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `journey_folders/${folderId}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.folder?.id) {
+        showToast(data?.error || 'Impossible de créer ce dossier de voyage.');
+        return;
+      }
+      setSelectedFolderId(String(data.folder.id));
+      showToast(
+        data.folder.isUrgent
+          ? 'Dossier créé (départ imminent < 72 h : équipe AMARO prévenue).'
+          : 'Dossier de Voyage créé et synchronisé.'
+      );
+    } catch {
+      showToast('Erreur réseau lors de la création du dossier de voyage.');
     }
   };
 
@@ -2312,6 +2808,240 @@ function AmaroPlatform() {
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `journey_folders/${folderId}`);
+    }
+  };
+
+  const handleUpdateFolderDatesOrCity = async (
+    folderId: string,
+    payload: {
+      startDate: string;
+      endDate: string;
+      primaryCityId: string;
+      travelersCount: number;
+    }
+  ) => {
+    try {
+      await updateDoc(doc(db, 'journey_folders', folderId), {
+        startDate: payload.startDate.slice(0, 20),
+        endDate: payload.endDate.slice(0, 20),
+        primaryCityId: payload.primaryCityId,
+        travelersCount: Math.max(1, Math.min(50, Math.round(payload.travelersCount || 1))),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Dates, ville d’arrivée et voyageurs enregistrés dans votre dossier.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `journey_folders/${folderId}`);
+    }
+  };
+
+  // Côte d'Ivoire Accueil Social Feed Handlers (Publications, Photos, J'aime, Commentaires)
+  const handleCreateCommunityPost = async (payload: {
+    cityId: string;
+    siteOrPlace: string;
+    title: string;
+    content: string;
+    photoDataUrl: string;
+  }): Promise<boolean> => {
+    if (!authUser?.uid || !hasFirestoreSession) {
+      showToast('Connectez-vous avec un compte vérifié pour publier un partage.');
+      setShowAuthModal(true);
+      return false;
+    }
+    const postId = makeSafeId('post');
+    const authorName = (
+      userPublic?.displayName ||
+      authUser.displayName ||
+      authUser.email?.split('@')[0] ||
+      'Voyageur AMARO'
+    ).slice(0, 95);
+    try {
+      await setDoc(doc(db, 'community_posts', postId), {
+        authorId: authUser.uid,
+        authorName,
+        countryCode: 'CI',
+        cityId: payload.cityId || 'abidjan',
+        siteOrPlace: payload.siteOrPlace.trim().slice(0, 140),
+        title: payload.title.trim().slice(0, 160),
+        content: payload.content.trim().slice(0, 2000),
+        photoDataUrl: payload.photoDataUrl || '',
+        likesCount: 0,
+        commentsCount: 0,
+        moderationStatus: 'approved',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Votre publication a été ajoutée à l’accueil Côte d’Ivoire.');
+      return true;
+    } catch {
+      showToast('Impossible de publier pour le moment. Vérifiez votre connexion ou la taille de la photo.');
+      return false;
+    }
+  };
+
+  const handleTogglePostLike = async (postId: string, currentlyLiked: boolean) => {
+    if (!authUser?.uid || !hasFirestoreSession) {
+      showToast('Connectez-vous pour aimer une publication.');
+      setShowAuthModal(true);
+      return;
+    }
+    const uid = authUser.uid;
+    const postRef = doc(db, 'community_posts', postId);
+    const likeRef = doc(db, 'community_posts', postId, 'likes', uid);
+    try {
+      const batch = writeBatch(db);
+      if (currentlyLiked) {
+        batch.delete(likeRef);
+        batch.update(postRef, {
+          likesCount: increment(-1),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(likeRef, {
+          postId,
+          userId: uid,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(postRef, {
+          likesCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      setLikedPostIds((prev) => ({
+        ...prev,
+        [postId]: !currentlyLiked,
+      }));
+    } catch {
+      showToast('Action « J’aime » indisponible pour le moment.');
+    }
+  };
+
+  const handleLoadPostComments = useCallback((postId: string) => {
+    if (!postId || commentUnsubsRef.current[postId]) return;
+    // Cap concurrent active comment listeners (max 5) to bound mobile memory and read churn
+    if (commentListenerOrderRef.current.length >= 5) {
+      const oldestPostId = commentListenerOrderRef.current.shift();
+      if (oldestPostId && commentUnsubsRef.current[oldestPostId]) {
+        commentUnsubsRef.current[oldestPostId]();
+        delete commentUnsubsRef.current[oldestPostId];
+      }
+    }
+    commentListenerOrderRef.current.push(postId);
+
+    const qComments = query(
+      collection(db, 'community_posts', postId, 'comments'),
+      where('moderationStatus', '==', 'approved'),
+      limit(50)
+    );
+    commentUnsubsRef.current[postId] = onSnapshot(
+      qComments,
+      (snap) => {
+        const list = snap.docs.map((d) => {
+          const raw = d.data() as any;
+          return {
+            id: d.id,
+            postId: String(raw.postId || postId),
+            authorId: String(raw.authorId || ''),
+            authorName: String(raw.authorName || 'Voyageur AMARO'),
+            text: String(raw.text || ''),
+            moderationStatus: raw.moderationStatus === 'rejected' ? 'rejected' : 'approved',
+            createdAtIso: formatFirestoreIso(raw.createdAt),
+          } as CommunityCommentDoc;
+        });
+        list.sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso));
+        setCommentsByPostId((prev) => ({
+          ...prev,
+          [postId]: list,
+        }));
+      },
+      (err) =>
+        reportFirestoreListenerError(
+          err,
+          OperationType.LIST,
+          `community_posts/${postId}/comments`
+        )
+    );
+  }, []);
+
+  const handleAddPostComment = async (postId: string, text: string): Promise<boolean> => {
+    if (!authUser?.uid || !hasFirestoreSession) {
+      showToast('Connectez-vous pour commenter cette publication.');
+      setShowAuthModal(true);
+      return false;
+    }
+    const cleanText = text.trim().slice(0, 800);
+    if (!cleanText) return false;
+    handleLoadPostComments(postId);
+    const commentId = makeSafeId('cmt');
+    const authorName = (
+      userPublic?.displayName ||
+      authUser.displayName ||
+      authUser.email?.split('@')[0] ||
+      'Voyageur AMARO'
+    ).slice(0, 95);
+    const postRef = doc(db, 'community_posts', postId);
+    const commentRef = doc(db, 'community_posts', postId, 'comments', commentId);
+    try {
+      const batch = writeBatch(db);
+      batch.set(commentRef, {
+        postId,
+        authorId: authUser.uid,
+        authorName,
+        text: cleanText,
+        moderationStatus: 'approved',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(postRef, {
+        commentsCount: increment(1),
+        lastCommentId: commentId,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      showToast('Commentaire ajouté.');
+      return true;
+    } catch {
+      showToast('Impossible d’envoyer votre commentaire pour le moment.');
+      return false;
+    }
+  };
+
+  const handleReportCommunityPost = async (postId: string, reason: string): Promise<boolean> => {
+    if (!authUser?.uid || !hasFirestoreSession) {
+      showToast('Connectez-vous pour signaler une publication.');
+      setShowAuthModal(true);
+      return false;
+    }
+    const cleanReason = reason.trim().slice(0, 400);
+    if (cleanReason.length < 3) {
+      showToast('Précisez brièvement la raison du signalement.');
+      return false;
+    }
+    try {
+      await setDoc(doc(db, 'community_posts', postId, 'reports', authUser.uid), {
+        postId,
+        reporterId: authUser.uid,
+        reason: cleanReason,
+        createdAt: serverTimestamp(),
+      });
+      showToast('Signalement enregistré. L’équipe de modération AMARO va l’examiner.');
+      return true;
+    } catch {
+      showToast('Vous avez déjà signalé cette publication ou le signalement est indisponible.');
+      return false;
+    }
+  };
+
+  const handleDeleteCommunityPost = async (postId: string) => {
+    try {
+      await deleteDoc(doc(db, 'community_posts', postId));
+      if (commentUnsubsRef.current[postId]) {
+        commentUnsubsRef.current[postId]();
+        delete commentUnsubsRef.current[postId];
+      }
+      showToast('Publication retirée.');
+    } catch {
+      showToast('Suppression impossible pour cette publication.');
     }
   };
 
@@ -2668,6 +3398,7 @@ function AmaroPlatform() {
           cityId: item.cityId,
           date,
           ...(extras?.checkOutDate ? { checkOutDate: extras.checkOutDate } : {}),
+          ...(extras?.transportScope ? { transportScope: extras.transportScope } : {}),
           startTime,
           durationMinutes: item.durationMinutes,
         },
@@ -2677,8 +3408,22 @@ function AmaroPlatform() {
     setLastBrainDiagnostic(brainData);
 
     if (!brainData.valid) {
-      showToast(brainData.conflicts?.[0] || 'Conflit détecté par Amaro Journey Brain.');
-      setActiveTab('journey');
+      const conflictMsg =
+        brainData.conflicts?.[0] || 'Conflit détecté par Amaro Journey Brain.';
+      showToast(conflictMsg);
+      setLastExplorerAddition({
+        serviceId: item.id,
+        serviceTitle: item.title,
+        category: item.category,
+        cityId: item.cityId,
+        date,
+        startTime,
+        endTime: String(brainData.computedEndTime || startTime),
+        success: false,
+        message: conflictMsg,
+        conflicts: Array.isArray(brainData.conflicts) ? brainData.conflicts : [conflictMsg],
+        addedAtNonce: Date.now(),
+      });
       return;
     }
 
@@ -2716,6 +3461,7 @@ function AmaroPlatform() {
           ? { hasPriceToVerify: extras.hasPriceToVerify }
           : {}),
         ...(extras?.checkOutDate ? { checkOutDate: extras.checkOutDate.slice(0, 20) } : {}),
+        ...(extras?.transportScope ? { transportScope: extras.transportScope } : {}),
         ...(extras?.pickupLocation
           ? { pickupLocation: extras.pickupLocation.slice(0, 195) }
           : {}),
@@ -2727,11 +3473,26 @@ function AmaroPlatform() {
         ...prev,
         items: [...prev.items, guestItem],
       }));
-      showToast(
-        brainData.warnings?.length
-          ? `Étape ajoutée avec vigilance trajet : ${brainData.warnings[0]}`
-          : 'Étape ajoutée à votre séjour.'
-      );
+      const successMsg = brainData.warnings?.length
+        ? `Étape validée (${startTime}) avec vigilance trajet : ${brainData.warnings[0]}`
+        : `Ajouté au ${date} à ${startTime}. Retour à votre dossier de voyage.`;
+      showToast(successMsg);
+      setLastExplorerAddition({
+        serviceId: item.id,
+        serviceTitle: item.title,
+        category: item.category,
+        cityId: item.cityId,
+        date,
+        startTime,
+        endTime: String(brainData.computedEndTime || '12:00'),
+        success: true,
+        message: successMsg,
+        warnings: Array.isArray(brainData.warnings) ? brainData.warnings : [],
+        addedAtNonce: Date.now(),
+      });
+      // A2: Return automatically to the journey dossier showing validated step & next chronological step
+      setLastValidatedStage({ category: item.category, nonce: Date.now() });
+      setForceAgendaSubTabNonce((n) => n + 1);
       setActiveTab('journey');
       return;
     }
@@ -2761,6 +3522,7 @@ function AmaroPlatform() {
           ? { hasPriceToVerify: extras.hasPriceToVerify }
           : {}),
         ...(extras?.checkOutDate ? { checkOutDate: extras.checkOutDate.slice(0, 20) } : {}),
+        ...(extras?.transportScope ? { transportScope: extras.transportScope } : {}),
         ...(extras?.pickupLocation
           ? { pickupLocation: extras.pickupLocation.slice(0, 195) }
           : {}),
@@ -2770,11 +3532,26 @@ function AmaroPlatform() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast(
-        brainData.warnings?.length
-          ? `Étape ajoutée avec vigilance trajet : ${brainData.warnings[0]}`
-          : 'Étape vérifiée par Journey Brain et ajoutée à votre dossier.'
-      );
+      const successMsg = brainData.warnings?.length
+        ? `Étape validée (${startTime}) avec vigilance trajet : ${brainData.warnings[0]}`
+        : `Ajouté au ${date} à ${startTime}. Retour à votre dossier de voyage.`;
+      showToast(successMsg);
+      setLastExplorerAddition({
+        serviceId: item.id,
+        serviceTitle: item.title,
+        category: item.category,
+        cityId: item.cityId,
+        date,
+        startTime,
+        endTime: String(brainData.computedEndTime || '12:00'),
+        success: true,
+        message: successMsg,
+        warnings: Array.isArray(brainData.warnings) ? brainData.warnings : [],
+        addedAtNonce: Date.now(),
+      });
+      // A2: Return automatically to the journey dossier showing validated step & next chronological step
+      setLastValidatedStage({ category: item.category, nonce: Date.now() });
+      setForceAgendaSubTabNonce((n) => n + 1);
       setActiveTab('journey');
     } catch (err) {
       handleFirestoreError(
@@ -2928,7 +3705,7 @@ function AmaroPlatform() {
     }
   };
 
-  // Server-Authoritative Reservation Creation (+ Dossier Fee Gate, Multi-Offer Selection & Affiliate Anti-Abuse)
+  // Server-Authoritative Reservation Creation (+ Dossier Fee Gate & Multi-Offer Selection; D6 removes per-booking referral)
   const handleRequestReservation = async (
     item: CatalogueItem,
     date: string,
@@ -2939,10 +3716,6 @@ function AmaroPlatform() {
   ) => {
     if (!authUser?.uid) return;
     const folderId = await ensureActiveFolderId();
-    const codeToSend =
-      activeReferralCode && myPartner?.referralCode !== activeReferralCode
-        ? activeReferralCode
-        : undefined;
 
     try {
       const res = await authorizedFetch('/api/amaro/reservations', {
@@ -2955,11 +3728,11 @@ function AmaroPlatform() {
           scheduledTime: startTime,
           participants: Math.max(1, Math.min(100, Math.round(participants))),
           ...(stockId ? { stockId } : {}),
-          ...(codeToSend ? { referralCode: codeToSend } : {}),
           ...(extras?.selectedOffersPayload && extras.selectedOffersPayload.length > 0
             ? { selectedOffers: extras.selectedOffersPayload }
             : {}),
           ...(extras?.checkOutDate ? { checkOutDate: extras.checkOutDate } : {}),
+          ...(extras?.transportScope ? { transportScope: extras.transportScope } : {}),
           ...(extras?.pickupLocation ? { pickupLocation: extras.pickupLocation } : {}),
           ...(extras?.dropoffLocation ? { dropoffLocation: extras.dropoffLocation } : {}),
         }),
@@ -3004,6 +3777,7 @@ function AmaroPlatform() {
             : 'Demande vérifiée côté serveur et enregistrée (statut : En attente de disponibilité).'
         );
       }
+      setLastValidatedStage({ category: item.category, nonce: Date.now() });
       setActiveTab('journey');
     } catch {
       showToast('Impossible de contacter le serveur de réservation sécurisé.');
@@ -3015,10 +3789,6 @@ function AmaroPlatform() {
     if (!authUser?.uid || itemsToSend.length === 0) return;
     const folderId = await ensureActiveFolderId();
     const participants = Math.max(1, Math.min(100, Number(activeFolder?.travelersCount || 2)));
-    const codeToSend =
-      activeReferralCode && myPartner?.referralCode !== activeReferralCode
-        ? activeReferralCode
-        : undefined;
 
     let sentCount = 0;
     let firstError = '';
@@ -3045,9 +3815,9 @@ function AmaroPlatform() {
             scheduledDate: step.date,
             scheduledTime: step.startTime || '10:00',
             participants,
-            ...(codeToSend ? { referralCode: codeToSend } : {}),
             ...(selectedOffersPayload ? { selectedOffers: selectedOffersPayload } : {}),
             ...(step.checkOutDate ? { checkOutDate: step.checkOutDate } : {}),
+            ...(step.transportScope ? { transportScope: step.transportScope } : {}),
             ...(step.pickupLocation ? { pickupLocation: step.pickupLocation } : {}),
             ...(step.dropoffLocation ? { dropoffLocation: step.dropoffLocation } : {}),
           }),
@@ -3133,7 +3903,11 @@ function AmaroPlatform() {
 
   const handleClientInitiatePayment = async (
     res: ReservationDoc,
-    paymentDetails?: { paymentMethod?: string; transactionRef?: string }
+    paymentDetails?: {
+      paymentMethod?: string;
+      transactionRef?: string;
+      budgetOverrideConfirmed?: boolean;
+    }
   ) => {
     try {
       const resp = await authorizedFetch(
@@ -3149,10 +3923,27 @@ function AmaroPlatform() {
             ...(paymentDetails?.transactionRef
               ? { transactionRef: paymentDetails.transactionRef }
               : {}),
+            ...(paymentDetails?.budgetOverrideConfirmed
+              ? { budgetOverrideConfirmed: true }
+              : {}),
           }),
         }
       );
       const data = await resp.json();
+      if (
+        resp.status === 409 &&
+        data?.code === 'BUDGET_EXCEEDED' &&
+        !paymentDetails?.budgetOverrideConfirmed
+      ) {
+        setPendingBudgetOverride({
+          res,
+          paymentDetails,
+          message:
+            data?.error ||
+            'Le total dépasse le plafond budgétaire du dossier. Confirmez pour poursuivre.',
+        });
+        return;
+      }
       if (!resp.ok) {
         showToast(data?.error || 'Demande de règlement refusée.');
         return;
@@ -3329,6 +4120,9 @@ function AmaroPlatform() {
             ? prefs.favoriteInterests.slice(0, 20)
             : [],
           muteNonEssentialNotifications: Boolean(prefs.muteNonEssentialNotifications),
+          notifyEmail: prefs.notifyEmail !== false,
+          notifySms: prefs.notifySms !== false,
+          notifyWhatsapp: prefs.notifyWhatsapp !== false,
           phoneNumberDeclared: (prefs.phoneNumberDeclared || '').slice(0, 40),
           phoneVerified: Boolean(prefs.phoneVerified),
           updatedAtIso: new Date().toISOString(),
@@ -3356,6 +4150,31 @@ function AmaroPlatform() {
       dietaryNotes: userSavedPrefs?.dietaryNotes || '',
       favoriteInterests: userSavedPrefs?.favoriteInterests || [],
       muteNonEssentialNotifications: nextVal,
+      notifyEmail: userSavedPrefs?.notifyEmail !== false,
+      notifySms: userSavedPrefs?.notifySms !== false,
+      notifyWhatsapp: userSavedPrefs?.notifyWhatsapp !== false,
+      phoneNumberDeclared: userSavedPrefs?.phoneNumberDeclared || '',
+      phoneVerified: Boolean(userSavedPrefs?.phoneVerified),
+    });
+  };
+
+  const handleToggleNotificationChannel = async (
+    channel: 'email' | 'sms' | 'whatsapp'
+  ) => {
+    if (!authUser?.uid) return;
+    const currEmail = userSavedPrefs?.notifyEmail !== false;
+    const currSms = userSavedPrefs?.notifySms !== false;
+    const currWa = userSavedPrefs?.notifyWhatsapp !== false;
+    await handleSaveUserPreferences({
+      consentEnabled: userSavedPrefs?.consentEnabled ?? true,
+      preferredStanding: userSavedPrefs?.preferredStanding || 'equilibre',
+      travelPace: userSavedPrefs?.travelPace || 'equilibre',
+      dietaryNotes: userSavedPrefs?.dietaryNotes || '',
+      favoriteInterests: userSavedPrefs?.favoriteInterests || [],
+      muteNonEssentialNotifications: Boolean(userSavedPrefs?.muteNonEssentialNotifications),
+      notifyEmail: channel === 'email' ? !currEmail : currEmail,
+      notifySms: channel === 'sms' ? !currSms : currSms,
+      notifyWhatsapp: channel === 'whatsapp' ? !currWa : currWa,
       phoneNumberDeclared: userSavedPrefs?.phoneNumberDeclared || '',
       phoneVerified: Boolean(userSavedPrefs?.phoneVerified),
     });
@@ -3663,8 +4482,7 @@ function AmaroPlatform() {
   ) => {
     if (!authUser?.uid || !isAdmin) return;
     const cleanId = directoryServiceId.trim();
-    const { ALL_PUBLIC_DIRECTORIES: staticDirectories, resolveItemEditorialImage } =
-      await loadAmaroRegistry();
+    const { ALL_PUBLIC_DIRECTORIES: staticDirectories } = await loadAmaroRegistry();
     const staticMatch = staticDirectories.find((b) => b.id === cleanId);
     const existingDoc = allCatalogueServices.find((s) => s.id === cleanId);
     const baseItem = existingDoc || staticMatch;
@@ -3898,42 +4716,34 @@ function AmaroPlatform() {
   };
 
   // AMARO PARTNERS & Admin Catalogue Governance Handlers
-  const handleRegisterPartner = async (
-    displayName: string,
-    channelUrl: string,
-    desiredCode: string
-  ) => {
-    if (!authUser?.uid || myPartner) return;
-    const cleanCode = desiredCode
-      .toUpperCase()
-      .replace(/[^A-Z0-9_-]/g, '')
-      .slice(0, 32);
-    const finalCode =
-      cleanCode.length >= 3
-        ? cleanCode
-        : `AMARO-${authUser.uid.slice(0, 6).toUpperCase()}`;
-    const partnerId = `part-${authUser.uid.slice(0, 20)}`;
+  const handleRegisterPartner = async (payload: PartnerRegistrationInput) => {
+    if (!authUser?.uid) return;
     try {
-      await setDoc(doc(db, 'partners', partnerId), {
-        ownerId: authUser.uid,
-        displayName: displayName.slice(0, 115),
-        channelUrl: channelUrl.slice(0, 290),
-        referralCode: finalCode,
-        status: 'pending',
-        customCommissionRate: 0,
-        visitsCount: 0,
-        signupsCount: 0,
-        reservationsCount: 0,
-        confirmedCount: 0,
-        paidAmountXof: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const res = await authorizedFetch('/api/amaro/partners/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          displayName: payload.displayName,
+          channelUrl: payload.channelUrl,
+          desiredCode: payload.desiredCode,
+          payoutChannel: payload.payoutChannel,
+          payoutNumber: payload.payoutNumber,
+          payoutHolderName: payload.payoutHolderName,
+        }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data?.error || 'Impossible d’enregistrer votre compte AMARO PARTNERS.');
+        return;
+      }
+      if (data?.partner) {
+        setMyPartner(data.partner as PartnerProfileDoc);
+      }
       showToast(
-        `Candidature AMARO PARTNERS enregistrée (code ${finalCode} soumis à validation Admin).`
+        `Compte AMARO PARTNERS actif : code ${data?.partner?.referralCode || payload.desiredCode || 'généré'}. Vos commissions seront versées automatiquement.`
       );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `partners/${partnerId}`);
+    } catch {
+      showToast('Erreur réseau lors de l’activation AMARO PARTNERS.');
     }
   };
 
@@ -3994,6 +4804,107 @@ function AmaroPlatform() {
     }
   };
 
+  const handleAdminMarkReferralPaid = async (referralId: string) => {
+    if (!isAdmin) return;
+    try {
+      const resp = await authorizedFetch(
+        `/api/amaro/admin/partner-referrals/${encodeURIComponent(referralId)}/mark-paid`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' } }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error || 'Impossible de marquer cette commission comme versée.');
+        return;
+      }
+      await writeAuditLog('MARK_REFERRAL_PAID', referralId, 'Commission parrainage marquée versée');
+      showToast('Commission de parrainage marquée comme versée.');
+    } catch {
+      showToast('Erreur réseau lors du marquage de versement.');
+    }
+  };
+
+  // D3: Share public carnet (PII-stripped + pending moderation), revoke, and Admin moderate
+  const handleSharePublicCarnet = async (payload: {
+    folderId: string;
+    title: string;
+    content: string;
+    cityId?: string;
+    siteOrPlace?: string;
+  }): Promise<CommunityPostDoc | null> => {
+    try {
+      const resp = await authorizedFetch('/api/amaro/carnets/share-public', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error || 'Partage public refusé.');
+        return null;
+      }
+      showToast(
+        data?.message ||
+          'Carnet envoyé à la modération AMARO (données personnelles retirées automatiquement).'
+      );
+      void refreshCommunityPostsServer(isAdmin);
+      return (data?.post as CommunityPostDoc) || null;
+    } catch {
+      showToast('Erreur réseau lors du partage public.');
+      return null;
+    }
+  };
+
+  const handleRevokePublicCarnet = async (postId: string): Promise<boolean> => {
+    try {
+      const resp = await authorizedFetch(
+        `/api/amaro/carnets/${encodeURIComponent(postId)}/revoke`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' } }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error || 'Impossible de retirer ce carnet du fil public.');
+        return false;
+      }
+      showToast('Carnet retiré du fil public.');
+      void refreshCommunityPostsServer(isAdmin);
+      return true;
+    } catch {
+      showToast('Erreur réseau lors du retrait du carnet.');
+      return false;
+    }
+  };
+
+  const handleAdminModerateCommunityPost = async (
+    postId: string,
+    decision: 'approved' | 'rejected'
+  ): Promise<void> => {
+    if (!isAdmin) return;
+    try {
+      const resp = await authorizedFetch(
+        `/api/amaro/admin/community-posts/${encodeURIComponent(postId)}/moderate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: decision }),
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error || 'Modération impossible.');
+        return;
+      }
+      await writeAuditLog('MODERATE_COMMUNITY_POST', postId, `Statut=${decision}`);
+      showToast(
+        decision === 'approved'
+          ? 'Carnet approuvé et visible sur le fil public.'
+          : 'Carnet refusé / masqué du fil public.'
+      );
+      void refreshCommunityPostsServer(true);
+    } catch {
+      showToast('Erreur réseau lors de la modération du carnet.');
+    }
+  };
+
   const handleAdminUpsertCatalogueService = async (payload: {
     serviceId?: string;
     providerId?: string;
@@ -4032,8 +4943,7 @@ function AmaroPlatform() {
       (payload.providerId || `dir-admin-${targetCountryCode.toLowerCase()}`)
         .replace(/[^a-zA-Z0-9_-]/g, '-')
         .slice(0, 120);
-    const { COUNTRIES_REGISTRY: loadedCountries, resolveItemEditorialImage } =
-      await loadAmaroRegistry();
+    const loadedCountries = await getCountriesForCode(targetCountryCode);
     const imgMeta =
       payload.title || payload.imageKey || payload.customPhotoUrl
         ? resolveItemEditorialImage({
@@ -4281,12 +5191,13 @@ function AmaroPlatform() {
       `srv-pilot-${params.pilot.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 90)}`;
     const cleanServiceId = rawServiceId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 120);
 
-    const { ALL_PUBLIC_DIRECTORIES: staticDirectories, resolveItemEditorialImage } =
-      await loadAmaroRegistry();
+    const { ALL_PUBLIC_DIRECTORIES: staticDirectories } = await loadAmaroRegistry();
     const staticDirMatch = staticDirectories.find((b) => b.id === cleanServiceId);
     const existingCatalogueMatch = allCatalogueServices.find((s) => s.id === cleanServiceId);
+    const inferredPilotCountry =
+      params.pilot.countryCode || getPilotZoneCountry(params.pilot.cityId);
     const fallbackImgKey =
-      params.pilot.countryCode && params.pilot.countryCode !== 'BJ'
+      inferredPilotCountry !== 'BJ'
         ? undefined
         : params.pilot.category === 'transport'
         ? 'cotonou_road'
@@ -4295,6 +5206,7 @@ function AmaroPlatform() {
       existingCatalogueMatch?.imageKey || staticDirMatch?.imageKey || fallbackImgKey;
     const imgMeta = resolveItemEditorialImage({
       ...params.pilot,
+      countryCode: inferredPilotCountry,
       imageKey: chosenImgKey,
     });
 
@@ -4315,6 +5227,7 @@ function AmaroPlatform() {
         await updateDoc(svcRef, {
           title: (existingCatalogueMatch?.title || staticDirMatch?.title || params.pilot.businessName).slice(0, 155),
           category: params.pilot.category,
+          countryCode: inferredPilotCountry,
           cityId: params.pilot.cityId,
           address: (params.pilot.businessAddress || staticDirMatch?.address || '').slice(0, 230),
           description: (
@@ -4350,7 +5263,7 @@ function AmaroPlatform() {
           ownerId: 'manual_concierge',
           title: (staticDirMatch?.title || params.pilot.businessName).slice(0, 155),
           category: params.pilot.category,
-          countryCode: params.pilot.countryCode || selectedCountryCode || 'CI',
+          countryCode: inferredPilotCountry,
           cityId: params.pilot.cityId,
           address: (params.pilot.businessAddress || staticDirMatch?.address || '').slice(0, 230),
           description: (
@@ -4514,6 +5427,7 @@ function AmaroPlatform() {
     alternativeProposal?: string;
     outcomeKind?: 'confirmed_available' | 'unavailable' | 'alternative_proposed';
     acceptedUnits?: number;
+    confirmedProviderPrice?: number;
     note?: string;
   }) => {
     try {
@@ -4532,6 +5446,9 @@ function AmaroPlatform() {
             ...(typeof params.acceptedUnits === 'number'
               ? { acceptedUnits: params.acceptedUnits }
               : {}),
+            ...(typeof params.confirmedProviderPrice === 'number'
+              ? { confirmedProviderPrice: params.confirmedProviderPrice }
+              : {}),
             ...(params.note ? { note: params.note } : {}),
           }),
         }
@@ -4546,6 +5463,10 @@ function AmaroPlatform() {
         params.reservationId,
         `Action=${params.action}${params.outcomeKind ? ` (${params.outcomeKind})` : ''}${
           typeof params.acceptedUnits === 'number' ? ` units=${params.acceptedUnits}` : ''
+        }${
+          typeof params.confirmedProviderPrice === 'number'
+            ? ` confirmedPrice=${params.confirmedProviderPrice}`
+            : ''
         }`
       );
       showToast('Mise à jour serveur de la réservation enregistrée.');
@@ -4557,7 +5478,7 @@ function AmaroPlatform() {
   // Read-only Shared Itinerary Mode (?share=<shareId>)
   if (sharedFolderToken) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="min-h-screen bg-[#FAF8F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
         <Suspense fallback={LazyViewFallback}>
           <SharedFolderReadOnlyView
             shareId={sharedFolderToken}
@@ -4599,7 +5520,7 @@ function AmaroPlatform() {
     : 0;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[#FAF8F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <AmaroHeader
         activeTab={activeTab}
         onSelectTab={(tab) => {
@@ -4627,8 +5548,42 @@ function AmaroPlatform() {
         }
         smartJourneyCtaLabel={smartJourneyCtaLabel}
         onSmartJourneyCta={handleSmartJourneyCta}
+        onOpenGlobalSearch={() => setIsGlobalSearchOpen(true)}
+        onOpenNotifications={
+          authUser
+            ? () => {
+                setEntryMode('country');
+                setActiveTab('journey');
+                setForceNotificationsNonce((n) => n + 1);
+              }
+            : undefined
+        }
         onSignIn={handleSignIn}
         onSignOut={() => void handleSignOut()}
+      />
+
+      <GlobalServiceSearchModal
+        isOpen={isGlobalSearchOpen}
+        onClose={() => setIsGlobalSearchOpen(false)}
+        catalogue={isAdmin ? adminExpandedCatalogue : combinedCatalogue}
+        selectedCountryCode={selectedCountryCode}
+        countryOperationalStates={effectiveCountryStates}
+        isAdmin={isAdmin}
+        isAdminPreview={isAdminPreviewActive}
+        allowDemoData={Boolean(countrySetting?.includeDemoData)}
+        currency={currency}
+        rates={rateInfo?.rates}
+        locale={locale}
+        onSelectService={(item) => {
+          setEntryMode('country');
+          setExplorerJump({
+            cityId: item.cityId,
+            category: item.category,
+            itemId: item.id,
+            nonce: Date.now(),
+          });
+          setActiveTab('explorer');
+        }}
       />
 
       {isAdmin && (
@@ -4688,6 +5643,15 @@ function AmaroPlatform() {
       )}
 
       <main className="flex-1">
+        <OfflineIndicator
+          locale={locale}
+          hasOfflineSnapshot={Boolean(offlineSnapshot)}
+          onOpenOfflineJournal={() => {
+            setEntryMode('country');
+            setActiveTab('journey');
+            setForceJournalSubTabNonce((n) => n + 1);
+          }}
+        />
         {entryMode === 'locked_country' && activeTab !== 'workspace' && (
           <section className="max-w-3xl mx-auto px-4 md:px-8 py-16">
             <div className="p-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl text-center space-y-5 shadow-sm">
@@ -4751,48 +5715,44 @@ function AmaroPlatform() {
 
         {entryMode === 'home' && activeTab === 'explorer' && (
           <div className="pb-24">
-            {/* Airy Single-Path Accueil Hero: 1 primary CTA "Commencer mon séjour" + discreet "Autres pays : bientôt" */}
-            <section className="bg-[#0B192C] text-white border-b border-slate-800">
-              <div className="max-w-4xl mx-auto px-5 md:px-8 py-14 md:py-24 text-center space-y-6">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30 text-xs font-semibold">
-                  <Globe2 className="w-3.5 h-3.5" />
-                  <span>AMARO.VOYAGE · Côte d’Ivoire</span>
-                </div>
-
-                <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight leading-[1.12]">
-                  Organisez votre séjour en Côte d’Ivoire étape par étape.
-                </h1>
-
-                <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl mx-auto">
-                  Arrivée, transfert, hébergement, programme jour par jour et départ : préparez tout votre séjour gratuitement avant d’envoyer vos demandes.
-                </p>
-
-                <div className="pt-2 flex flex-col items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedCountryCode('CI');
-                      setActiveTab('journey');
-                    }}
-                    className="min-h-[52px] inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-base font-bold shadow-lg transition-colors"
-                  >
-                    <span>Commencer mon séjour</span>
-                    <ArrowRight className="w-5 h-5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWaitlistDoneMsg('');
-                      setShowWaitlistModal(true);
-                    }}
-                    className="text-xs text-slate-300 hover:text-white underline underline-offset-4 transition-colors"
-                  >
-                    Autres pays : bientôt (être prévenu à l’ouverture)
-                  </button>
-                </div>
-              </div>
-            </section>
+            <CoteDivoireHomeShowcase
+              locale={locale}
+              isSignedIn={Boolean(authUser?.uid && hasFirestoreSession)}
+              isAdmin={isAdmin}
+              currentUserId={authUser?.uid}
+              approvedReviews={approvedReviews}
+              approvedStories={approvedStories}
+              communityPosts={mergedCommunityPosts}
+              likedPostIds={likedPostIds}
+              commentsByPostId={commentsByPostId}
+              onStartStay={() => {
+                setSelectedCountryCode('CI');
+                setActiveTab('journey');
+              }}
+              onOpenCatalogue={() => {
+                setExplorerJump(null);
+                handleSelectCountry('CI');
+              }}
+              onOpenCityCatalogue={(cityId, category) => {
+                setExplorerJump({
+                  cityId,
+                  category,
+                  nonce: Date.now(),
+                });
+                handleSelectCountry('CI');
+              }}
+              onOpenWaitlist={() => {
+                setWaitlistDoneMsg('');
+                setShowWaitlistModal(true);
+              }}
+              onRequireSignIn={handleSignIn}
+              onCreatePost={handleCreateCommunityPost}
+              onToggleLike={handleTogglePostLike}
+              onLoadComments={handleLoadPostComments}
+              onAddComment={handleAddPostComment}
+              onReportPost={handleReportCommunityPost}
+              onDeletePost={handleDeleteCommunityPost}
+            />
 
             {/* Discreet Waitlist Modal for upcoming countries */}
             {showWaitlistModal && (
@@ -4837,7 +5797,7 @@ function AmaroPlatform() {
                         e.preventDefault();
                         setWaitlistSubmitting(true);
                         try {
-                          const resp = await fetch('/api/amaro/country-waitlist', {
+                          const resp = await authorizedFetch('/api/amaro/country-waitlist', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -4949,19 +5909,26 @@ function AmaroPlatform() {
               onGoHome={handleGoHome}
               rateInfo={rateInfo}
               catalogue={isAdmin ? adminExpandedCatalogue : combinedCatalogue}
+              isLoadingServices={isRegistryLoading || isServicesLoading}
               pilotStocks={publicActiveStocks}
+              isLoadingStocks={isStocksLoading}
               providerOffers={providerOffers}
               culturalStories={approvedStories}
               countrySetting={countrySetting}
               isSignedIn={Boolean(authUser)}
               smartJourneyCtaLabel={smartJourneyCtaLabel}
-              activeReferralCode={activeReferralCode}
               onRequireSignIn={handleSignIn}
-              onOpenJourneyTab={() => setActiveTab('journey')}
+              onOpenJourneyTab={() => {
+                setLastExplorerAddition(null);
+                setActiveTab('journey');
+              }}
               onAddServiceToJourney={handleAddServiceToJourney}
               onRequestReservation={handleRequestReservation}
               onSubmitCulturalStory={handleSubmitCulturalStory}
               approvedReviews={approvedReviews}
+              plannedItems={authUser?.uid ? folderItems : guestGuidedDraft.items}
+              lastAdditionFeedback={lastExplorerAddition}
+              onClearLastAddition={() => setLastExplorerAddition(null)}
               emergencyNumbers={emergencyNumbers}
               realLocalContributionTotalXof={realLocalContributionTotalXof}
               onOpenLegalDoc={(docKey) => setActiveLegalDoc(docKey)}
@@ -4984,6 +5951,7 @@ function AmaroPlatform() {
               onCreateFolder={handleCreateFolder}
               onUpdateFolderBudget={handleUpdateFolderBudget}
               onUpdateFolderStatus={handleUpdateFolderStatus}
+              onUpdateFolderDatesOrCity={handleUpdateFolderDatesOrCity}
               onDeleteFolder={handleDeleteFolder}
               folderItems={folderItems}
               onUpdateJourneyItem={handleUpdateJourneyItem}
@@ -5001,6 +5969,8 @@ function AmaroPlatform() {
               notifications={mergedNotifications}
               onMarkNotificationRead={handleMarkNotificationRead}
               onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+              userSavedPrefs={userSavedPrefs}
+              onToggleNotificationChannel={handleToggleNotificationChannel}
               lastBrainDiagnostic={lastBrainDiagnostic}
               identityByReservation={clientIdentityByRes}
               onNotify={showToast}
@@ -5038,6 +6008,20 @@ function AmaroPlatform() {
                 setActiveTab('explorer');
               }}
               onOpenAssistant={() => setActiveTab('assistant')}
+              offlineSnapshot={offlineSnapshot}
+              forceJournalSubTabNonce={forceJournalSubTabNonce}
+              forceReservationsSubTabNonce={forceReservationsSubTabNonce}
+              forceAgendaSubTabNonce={forceAgendaSubTabNonce}
+              forceNotificationsNonce={forceNotificationsNonce}
+              lastValidatedStage={lastValidatedStage}
+              publicCommunityPosts={mergedCommunityPosts}
+              onSharePublicCarnet={handleSharePublicCarnet}
+              onRevokePublicCarnet={handleRevokePublicCarnet}
+              onClearOfflineSnapshot={() => {
+                clearOfflineTravelSnapshot(authUser?.uid || lastSignedInUidRef.current);
+                setOfflineSnapshot(null);
+                showToast('Cache hors-ligne effacé de cet appareil.');
+              }}
             />
           )}
 
@@ -5061,6 +6045,15 @@ function AmaroPlatform() {
               onRequireSignIn={handleSignIn}
               onApplyAssistantDraft={handleApplyAssistantDraft}
               selectedCountryCode={selectedCountryCode}
+              onPackBooked={(result) => {
+                setSelectedFolderId(result.folderId);
+                setEntryMode('country');
+                setActiveTab('journey');
+                setForceReservationsSubTabNonce((n) => n + 1);
+                showToast(
+                  `${result.packTitle} prêt : ${result.reservationsCount} réservation(s) générée(s) pour validation et paiement.`
+                );
+              }}
             />
           )}
 
@@ -5142,6 +6135,10 @@ function AmaroPlatform() {
               onRegisterPartner={handleRegisterPartner}
               onAdminUpdatePartnerStatus={handleAdminUpdatePartnerStatus}
               onAdminUpdateReferral={handleAdminUpdateReferral}
+              onAdminMarkReferralPaid={handleAdminMarkReferralPaid}
+              userReferralBinding={userReferralBinding}
+              allCommunityPosts={adminAllCommunityPosts}
+              onAdminModerateCommunityPost={handleAdminModerateCommunityPost}
               countrySetting={countrySetting}
               effectiveCountryStates={effectiveCountryStates}
               onCountryStatesUpdated={(nextStates) => {
@@ -5302,6 +6299,8 @@ function AmaroPlatform() {
           <AuthModal
             onClose={() => setShowAuthModal(false)}
             onSuccessMessage={(msg) => showToast(msg)}
+            initialReferralCode={activeReferralCode}
+            onSubmitReferralCode={handleReferralCodeChange}
           />
         )}
 
@@ -5312,6 +6311,44 @@ function AmaroPlatform() {
             countrySetting={countrySetting}
             onClose={() => setActiveLegalDoc(null)}
           />
+        )}
+
+        {pendingBudgetOverride && (
+          <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 rounded-2xl p-6 space-y-4">
+              <div className="space-y-1.5">
+                <h3 className="font-display text-base font-bold text-amber-900 dark:text-amber-300">
+                  Plafond budgétaire dépassé
+                </h3>
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {pendingBudgetOverride.message}
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingBudgetOverride(null)}
+                  className="min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = pendingBudgetOverride;
+                    setPendingBudgetOverride(null);
+                    void handleClientInitiatePayment(pending.res, {
+                      ...pending.paymentDetails,
+                      budgetOverrideConfirmed: true,
+                    });
+                  }}
+                  className="min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
+                >
+                  Confirmer le dépassement et déclarer
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </Suspense>
     </div>

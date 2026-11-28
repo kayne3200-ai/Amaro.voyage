@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -7,6 +7,8 @@ import {
   Camera,
   Car,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   DollarSign,
   Edit3,
@@ -19,16 +21,18 @@ import {
   Minus,
   Plus,
   Scale,
-  Search,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { NumericField } from './NumericField';
 import type {
   CatalogueItem,
   CulturalStoryDoc,
   CurrencyCode,
   DataOriginType,
   EmergencyNumberEntry,
+  ExplorerLastAdditionFeedback,
+  JourneyItemDoc,
   LocaleCode,
   PilotStockDoc,
   ProviderOfferDoc,
@@ -36,25 +40,44 @@ import type {
   ServiceCategory,
   StandingLevel,
   SystemSettingDoc,
+  TransportScope,
   TravelerReviewDoc,
 } from '../../types/amaro';
 import {
-  COUNTRIES_REGISTRY,
+  checkTransportCoverageConflict,
+  computeSmartSlotTime,
+  getAvailableTimeSlotsForDay,
+  getInterCityMinutesClient,
+  inferTransportScope,
+} from '../../lib/scheduleSlotHelper';
+import {
   EDITORIAL_IMAGES,
   resolveItemEditorialImage,
-} from '../../data/amaroRegistry';
+} from '../../data/editorialMedia';
+import {
+  CI_HERO_CAROUSEL_SLIDES,
+  resolveCiHeroSlideForFilter,
+} from '../../data/coteDivoireEditorialMedia';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import {
   isCountryOpen,
   type CountryOperationalState,
 } from '../../data/unCountries';
 import { TRANSLATIONS } from '../../i18n/translations';
-import { BeninExploreSection } from './BeninExploreSection';
 import { CountryExploreSection } from './CountryExploreSection';
+
+const BeninExploreSection = lazy(() =>
+  import('./BeninExploreSection').then((m) => ({ default: m.BeninExploreSection }))
+);
 import {
   AccommodationComparatorModal,
   ServiceDetailModal,
   type ServiceBookingPrefill,
 } from './ServiceDetailModal';
+import {
+  ExplorerServiceCardSkeletonGrid,
+  ExplorerStockSelectorSkeleton,
+} from './ExplorerSkeletons';
 import { ListingTrustBadge } from './ListingTrustBadge';
 import {
   computeDynamicCatalogueCounts,
@@ -87,6 +110,7 @@ export interface ExplorerBookingExtras {
   selectedOffers?: SelectedOfferLine[];
   selectedOffersPayload?: Array<{ offerId: string; quantity: number }>;
   checkOutDate?: string;
+  transportScope?: TransportScope;
   pickupLocation?: string;
   dropoffLocation?: string;
   estimatedCost?: number;
@@ -110,13 +134,14 @@ interface ExplorerViewProps {
   onGoHome?: () => void;
   rateInfo: RateInfo | null;
   catalogue: CatalogueItem[];
+  isLoadingServices?: boolean;
   pilotStocks?: PilotStockDoc[];
+  isLoadingStocks?: boolean;
   providerOffers?: ProviderOfferDoc[];
   culturalStories: CulturalStoryDoc[];
   countrySetting: SystemSettingDoc | null;
   isSignedIn: boolean;
   smartJourneyCtaLabel: string;
-  activeReferralCode: string | null;
   onRequireSignIn: () => void;
   onOpenJourneyTab: () => void;
   onAddServiceToJourney: (
@@ -136,6 +161,9 @@ interface ExplorerViewProps {
   ) => Promise<void>;
   onSubmitCulturalStory: (cityId: string, title: string, story: string) => Promise<boolean>;
   approvedReviews?: TravelerReviewDoc[];
+  plannedItems?: JourneyItemDoc[];
+  lastAdditionFeedback?: ExplorerLastAdditionFeedback | null;
+  onClearLastAddition?: () => void;
   emergencyNumbers?: EmergencyNumberEntry[];
   realLocalContributionTotalXof?: number;
   onOpenLegalDoc?: (docId: LegalDocKey) => void;
@@ -233,19 +261,23 @@ export function ExplorerView({
   onGoHome: _onGoHome,
   rateInfo,
   catalogue,
+  isLoadingServices = false,
   pilotStocks = [],
+  isLoadingStocks = false,
   providerOffers = [],
   culturalStories,
   countrySetting,
   isSignedIn,
   smartJourneyCtaLabel,
-  activeReferralCode,
   onRequireSignIn,
   onOpenJourneyTab,
   onAddServiceToJourney,
   onRequestReservation,
   onSubmitCulturalStory,
   approvedReviews = [],
+  plannedItems = [],
+  lastAdditionFeedback = null,
+  onClearLastAddition,
   emergencyNumbers = DEFAULT_EMERGENCY_NUMBERS_BJ,
   realLocalContributionTotalXof = 0,
   onOpenLegalDoc,
@@ -266,14 +298,19 @@ export function ExplorerView({
       setSelectedCityId('all');
     }
   }, [defaultCountryCode]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [space, externalJump?.nonce]);
   const [selectedCityId, setSelectedCityId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<ServiceCategory | 'all'>('all');
   const [standingFilter, setStandingFilter] = useState<StandingLevel | 'all'>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'real_only' | DataOriginType>('real_only');
   const [maxBudgetXof, setMaxBudgetXof] = useState<string>('');
-  const [searchQuery, setSearchQuery] = useState<string>('');
   const [visibleLimit, setVisibleLimit] = useState<number>(24);
+  const [ciHeroSlideIdx, setCiHeroSlideIdx] = useState<number>(0);
+  const featuredTrackRef = useRef<HTMLDivElement | null>(null);
 
   // Detail modal & Accommodation comparator (up to 3 items)
   const [detailItem, setDetailItem] = useState<CatalogueItem | null>(null);
@@ -306,6 +343,8 @@ export function ExplorerView({
   const [actionDate, setActionDate] = useState<string>('2026-11-15');
   const [actionCheckOutDate, setActionCheckOutDate] = useState<string>('2026-11-16');
   const [actionTime, setActionTime] = useState<string>('10:00');
+  const [useCustomTime, setUseCustomTime] = useState<boolean>(false);
+  const [actionTransportScope, setActionTransportScope] = useState<TransportScope>('single_day');
   const [actionParticipants, setActionParticipants] = useState<number>(2);
   const [actionPickupLocation, setActionPickupLocation] = useState<string>('');
   const [actionDropoffLocation, setActionDropoffLocation] = useState<string>('');
@@ -332,9 +371,24 @@ export function ExplorerView({
       (actionCheckOutDate > nextDate
         ? actionCheckOutDate
         : new Date(Date.parse(`${nextDate}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10));
+    const smartTime =
+      prefill?.time ||
+      computeSmartSlotTime(plannedItems, nextDate, item.category, item.durationMinutes, item.cityId);
+    const inferredScope =
+      item.category === 'transport'
+        ? prefill?.transportScope ||
+          inferTransportScope({
+            serviceId: item.id,
+            serviceTitle: item.title,
+            date: nextDate,
+            checkOutDate: prefill?.checkOutDate,
+          })
+        : 'single_day';
     setActionDate(nextDate);
     setActionCheckOutDate(nextCheckOut);
-    setActionTime(prefill?.time || (item.category === 'accommodation' ? '14:00' : '10:00'));
+    setActionTime(smartTime);
+    setUseCustomTime(false);
+    setActionTransportScope(inferredScope);
     setActionParticipants(
       prefill?.participants || Math.min(2, Math.max(1, item.capacity || 2))
     );
@@ -391,10 +445,11 @@ export function ExplorerView({
     }
   }, [externalJump, catalogue, effectiveCountryStates, isAdmin]);
 
+  const countriesRegistry = useCountriesRegistry(selectedCountryCode, isAdmin);
   const activeCountry =
-    COUNTRIES_REGISTRY.find((c) => c.code === selectedCountryCode) ||
-    COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-    COUNTRIES_REGISTRY[0];
+    countriesRegistry.find((c) => c.code === selectedCountryCode) ||
+    countriesRegistry.find((c) => c.code === 'CI') ||
+    countriesRegistry[0];
 
   useEffect(() => {
     setCompareIds([]);
@@ -406,12 +461,17 @@ export function ExplorerView({
     }
   }, [activeCountry.code, activeCountry.cities]);
 
-  // Category lock according to active dedicated space
+  // Category lock according to active dedicated space (B1: preserve sub-category selection inside 'services')
   const effectiveCategoryFilter = useMemo((): ServiceCategory | 'all' | 'services_group' => {
     if (space === 'accommodations') return 'accommodation';
     if (space === 'transports') return 'transport';
     if (space === 'sites') return 'site';
-    if (space === 'services') return 'services_group';
+    if (space === 'services') {
+      if (['restaurant', 'translation', 'shopping', 'wellness', 'guide'].includes(selectedCategory)) {
+        return selectedCategory;
+      }
+      return 'services_group';
+    }
     return selectedCategory;
   }, [space, selectedCategory]);
 
@@ -468,17 +528,6 @@ export function ExplorerView({
           return false;
         }
       }
-
-      if (searchQuery.trim() !== '') {
-        const q = searchQuery.toLowerCase();
-        const match =
-          item.title.toLowerCase().includes(q) ||
-          (item.description || '').toLowerCase().includes(q) ||
-          (item.address || '').toLowerCase().includes(q) ||
-          item.cityId.toLowerCase().includes(q) ||
-          (item.neighborhood || '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
       return true;
     });
 
@@ -510,7 +559,6 @@ export function ExplorerView({
     standingFilter,
     languageFilter,
     maxBudgetXof,
-    searchQuery,
   ]);
 
   const compareItems = useMemo(
@@ -533,7 +581,37 @@ export function ExplorerView({
     return convertDisplayPrice(item.priceAmount, item.currency, currency, rateInfo?.rates);
   };
 
+  useEffect(() => {
+    if (activeCountry.code !== 'CI') return;
+    if (selectedCategory === 'restaurant') {
+      const idx = CI_HERO_CAROUSEL_SLIDES.findIndex((s) => s.id === 'gastronomie-maquis');
+      if (idx >= 0) {
+        setCiHeroSlideIdx(idx);
+        return;
+      }
+    }
+    if (selectedCityId && selectedCityId !== 'all') {
+      const idx = CI_HERO_CAROUSEL_SLIDES.findIndex((s) => s.cityId === selectedCityId);
+      if (idx >= 0) {
+        setCiHeroSlideIdx(idx);
+      }
+    }
+  }, [activeCountry.code, selectedCityId, selectedCategory]);
+
   const heroImage = useMemo(() => {
+    if (activeCountry.code === 'CI') {
+      const hasSpecificFilter =
+        (selectedCityId && selectedCityId !== 'all') || selectedCategory !== 'all';
+      const slide = hasSpecificFilter
+        ? resolveCiHeroSlideForFilter(selectedCityId, selectedCategory)
+        : CI_HERO_CAROUSEL_SLIDES[ciHeroSlideIdx] || CI_HERO_CAROUSEL_SLIDES[0];
+      return {
+        src: slide.src,
+        alt: slide.alt,
+        license: `${slide.regionLabel} · Illustration éditoriale AMARO`,
+        title: slide.title,
+      };
+    }
     if (activeCountry.code !== 'BJ') {
       return null;
     }
@@ -548,7 +626,7 @@ export function ExplorerView({
     if (selectedCategory === 'transport') return EDITORIAL_IMAGES.transport_tourisme_suv;
     if (selectedCategory === 'accommodation') return EDITORIAL_IMAGES.sofitel_cotonou_luxury;
     return EDITORIAL_IMAGES.monument_amazone_cotonou;
-  }, [activeCountry.code, selectedCityId, selectedCategory]);
+  }, [activeCountry.code, selectedCityId, selectedCategory, ciHeroSlideIdx]);
 
   const modalOffers = useMemo(
     () =>
@@ -567,15 +645,74 @@ export function ExplorerView({
   );
 
   const actionStayNights = useMemo(() => {
-    if (!selectedItemForAction || selectedItemForAction.item.category !== 'accommodation') {
-      return 1;
-    }
+    if (!selectedItemForAction) return 1;
+    const isRange =
+      selectedItemForAction.item.category === 'accommodation' ||
+      (selectedItemForAction.item.category === 'transport' && actionTransportScope === 'multi_day');
+    if (!isRange) return 1;
     const diff = Math.round(
       (Date.parse(`${actionCheckOutDate}T00:00:00Z`) - Date.parse(`${actionDate}T00:00:00Z`)) /
         86_400_000
     );
     return Math.max(1, Number.isFinite(diff) ? diff : 1);
-  }, [selectedItemForAction, actionDate, actionCheckOutDate]);
+  }, [selectedItemForAction, actionDate, actionCheckOutDate, actionTransportScope]);
+
+  const availableTimeSlots = useMemo(() => {
+    if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') {
+      return [];
+    }
+    return getAvailableTimeSlotsForDay({
+      existingItems: plannedItems,
+      date: actionDate,
+      cityId: selectedItemForAction.item.cityId,
+      category: selectedItemForAction.item.category,
+      durationMinutes: selectedItemForAction.item.durationMinutes,
+      openingHours: selectedItemForAction.item.openingHours,
+    });
+  }, [selectedItemForAction, plannedItems, actionDate]);
+
+  const transportCoverageConflict = useMemo(() => {
+    if (!selectedItemForAction || selectedItemForAction.item.category !== 'transport') {
+      return null;
+    }
+    return checkTransportCoverageConflict(plannedItems, {
+      date: actionDate,
+      checkOutDate: actionTransportScope === 'multi_day' ? actionCheckOutDate : undefined,
+      transportScope: actionTransportScope,
+      serviceId: selectedItemForAction.item.id,
+      serviceTitle: selectedItemForAction.item.title,
+      startTime: actionTime,
+    });
+  }, [selectedItemForAction, plannedItems, actionDate, actionCheckOutDate, actionTransportScope, actionTime]);
+
+  const lodgingRoadAdvisory = useMemo(() => {
+    if (!selectedItemForAction) return null;
+    const cat = selectedItemForAction.item.category;
+    if (cat === 'accommodation' || cat === 'transport') return null;
+    const activeLodging = plannedItems.find(
+      (it) =>
+        it.category === 'accommodation' &&
+        it.date <= actionDate &&
+        (!it.checkOutDate || actionDate <= it.checkOutDate)
+    );
+    if (!activeLodging || !activeLodging.cityId) return null;
+    if (activeLodging.cityId.toLowerCase() === selectedItemForAction.item.cityId.toLowerCase()) {
+      return null;
+    }
+    const mins = getInterCityMinutesClient(activeLodging.cityId, selectedItemForAction.item.cityId);
+    const hoursStr = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60 > 0 ? `${mins % 60} min` : ''}`.trim() : `${mins} min`;
+    return {
+      lodgingTitle: activeLodging.serviceTitle,
+      lodgingCity: activeLodging.cityId,
+      itemCity: selectedItemForAction.item.cityId,
+      roadMinutes: mins,
+      tooFarSameDay: mins > 240,
+      message:
+        mins > 240
+          ? `Trajet trop long pour la journée (${hoursStr} aller simple entre votre hébergement à ${activeLodging.cityId} et ${selectedItemForAction.item.cityId}). Prévoyez un hébergement sur place ou choisissez une ville plus proche.`
+          : `Trajet estimé : environ ${hoursStr} depuis votre hébergement à ${activeLodging.cityId} jusqu'à ${selectedItemForAction.item.cityId}.`,
+    };
+  }, [selectedItemForAction, plannedItems, actionDate]);
 
   const modalOfferValidation = useMemo(() => {
     if (!selectedItemForAction) return null;
@@ -601,6 +738,7 @@ export function ExplorerView({
   const handleActionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItemForAction || !modalOfferValidation || !modalOfferValidation.valid) return;
+    if (transportCoverageConflict) return;
     if (selectedItemForAction.mode !== 'folder' && !isSignedIn) {
       onRequireSignIn();
       return;
@@ -614,9 +752,12 @@ export function ExplorerView({
         selectedOffers: modalOfferValidation.selectedLines,
         selectedOffersPayload: modalSelectedRequests,
         checkOutDate:
-          selectedItemForAction.item.category === 'accommodation'
+          selectedItemForAction.item.category === 'accommodation' ||
+          (selectedItemForAction.item.category === 'transport' && actionTransportScope === 'multi_day')
             ? actionCheckOutDate
             : undefined,
+        transportScope:
+          selectedItemForAction.item.category === 'transport' ? actionTransportScope : undefined,
         pickupLocation:
           selectedItemForAction.item.category === 'transport' && actionPickupLocation.trim()
             ? actionPickupLocation.trim()
@@ -767,6 +908,25 @@ export function ExplorerView({
     }
   };
 
+  const featuredPhotoItems = useMemo(() => {
+    return activeCountryCatalogue
+      .filter(
+        (it) =>
+          it.status === 'published' &&
+          it.dataOrigin !== 'demo_test' &&
+          Boolean(it.customPhotoUrl && it.customPhotoUrl.trim().length > 0) &&
+          !isAmaroOwnAssistanceOffer(it)
+      )
+      .slice(0, 12);
+  }, [activeCountryCatalogue]);
+
+  const scrollFeaturedTrack = (direction: -1 | 1) => {
+    const track = featuredTrackRef.current;
+    if (!track) return;
+    const step = Math.max(260, Math.round(track.clientWidth * 0.72));
+    track.scrollBy({ left: direction * step, behavior: 'smooth' });
+  };
+
   const catalogueCounts = useMemo(
     () => computeDynamicCatalogueCounts(activeCountryCatalogue, allowDemoData),
     [activeCountryCatalogue, allowDemoData]
@@ -791,14 +951,6 @@ export function ExplorerView({
                   : `Conversion indicative (règlement en FCFA) · Parité fixe : 1 EUR = 655,957 ${activeCountry.currency}`
                 : `Règlement en devise locale officielle : ${activeCountry.currency} · Conversion indicative selon parités interbancaires en vigueur`}
             </span>
-            {activeReferralCode && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-teal-400 font-semibold">
-                  Invitation Partenaire active : {activeReferralCode}
-                </span>
-              </>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -847,10 +999,21 @@ export function ExplorerView({
           {[
             {
               id: 'overview' as ExplorerSpace,
-              label:
-                locale === 'fr'
-                  ? `Tous les établissements (${realCount})`
-                  : `All listings (${realCount})`,
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>
+                    {locale === 'fr' ? 'Tous les établissements' : 'All listings'}
+                  </span>
+                  {isLoadingServices ? (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-3.5 w-7 rounded bg-current/20 animate-pulse"
+                    />
+                  ) : (
+                    <span className="tabular-nums">({realCount})</span>
+                  )}
+                </span>
+              ),
               icon: Compass,
             },
             {
@@ -865,7 +1028,19 @@ export function ExplorerView({
             },
             {
               id: 'accommodations' as ExplorerSpace,
-              label: `${t.categories.accommodation} (${realAccommodationCount})`,
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{t.categories.accommodation}</span>
+                  {isLoadingServices ? (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-3.5 w-6 rounded bg-current/20 animate-pulse"
+                    />
+                  ) : (
+                    <span className="tabular-nums">({realAccommodationCount})</span>
+                  )}
+                </span>
+              ),
               icon: Building2,
             },
             { id: 'transports' as ExplorerSpace, label: t.categories.transport, icon: Car },
@@ -887,6 +1062,10 @@ export function ExplorerView({
                 type="button"
                 onClick={() => {
                   setSpace(nav.id);
+                  if (nav.id === 'accommodations') setSelectedCategory('accommodation');
+                  else if (nav.id === 'transports') setSelectedCategory('transport');
+                  else if (nav.id === 'sites') setSelectedCategory('site');
+                  else setSelectedCategory('all');
                   setVisibleLimit(24);
                 }}
                 className={`min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 transition-colors ${
@@ -902,6 +1081,37 @@ export function ExplorerView({
           })}
         </div>
       </div>
+
+      {/* B1: Sub-category switcher when exploring Services / Restaurants / Translation / Shopping */}
+      {space === 'services' && (
+        <div className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 px-4 md:px-8 py-2">
+          <div className="max-w-7xl mx-auto flex items-center gap-2 overflow-x-auto text-xs">
+            {[
+              { id: 'all' as const, label: 'Tous les services' },
+              { id: 'restaurant' as const, label: t.categories.restaurant },
+              { id: 'translation' as const, label: 'Traduction & Interprètes' },
+              { id: 'shopping' as const, label: 'Artisanat & Achats' },
+              { id: 'wellness' as const, label: 'Bien-être' },
+            ].map((sub) => {
+              const isAct = selectedCategory === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(sub.id)}
+                  className={`min-h-[40px] px-3 py-1.5 font-semibold rounded-lg whitespace-nowrap shrink-0 border transition-colors ${
+                    isAct
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Contextual return bar when opened from Mon séjour */}
       {(externalJump?.targetStep || externalJump?.targetDayLabel) && (
@@ -922,19 +1132,79 @@ export function ExplorerView({
         </div>
       )}
 
+      {/* Multi-Visit Feedback Banner (stays in catalog so traveler can add more activities) */}
+      {lastAdditionFeedback && (
+        <div
+          role="status"
+          className={`border-b px-4 md:px-8 py-3 ${
+            lastAdditionFeedback.success
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100'
+              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-950 dark:text-rose-100'
+          }`}
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-1 min-w-0 flex-1">
+              <p className="font-bold flex items-center gap-1.5">
+                {lastAdditionFeedback.success ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                )}
+                <span>{lastAdditionFeedback.message}</span>
+              </p>
+              {lastAdditionFeedback.success && (
+                <p className="text-emerald-800 dark:text-emerald-200">
+                  Vous pouvez continuer à ajouter d’autres visites, repas ou activités sur ce jour, ou revenir à votre parcours guidé.
+                </p>
+              )}
+              {lastAdditionFeedback.warnings && lastAdditionFeedback.warnings.length > 0 && (
+                <p className="text-amber-800 dark:text-amber-300 font-medium">
+                  Note horaire : {lastAdditionFeedback.warnings[0]}
+                </p>
+              )}
+              {lastAdditionFeedback.conflicts && lastAdditionFeedback.conflicts.length > 0 && (
+                <p className="text-rose-800 dark:text-rose-200 font-medium">
+                  {lastAdditionFeedback.conflicts[0]}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenJourneyTab}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B192C] text-white font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>← Retour à mon séjour</span>
+              </button>
+              {onClearLastAddition && (
+                <button
+                  type="button"
+                  onClick={onClearLastAddition}
+                  className="min-h-[44px] inline-flex items-center px-3 py-2 rounded-xl border border-current/25 font-semibold hover:bg-black/5 whitespace-nowrap shrink-0"
+                >
+                  Fermer
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Dedicated Free Public Encyclopedia / National Guide View */}
       {space === 'benin_guide' ? (
         activeCountry.code === 'BJ' ? (
-          <BeninExploreSection
-            emergencyNumbers={emergencyNumbers}
-            onOpenJourneyCta={onOpenJourneyTab}
-            smartJourneyCtaLabel={smartJourneyCtaLabel}
-            onSelectCityFilter={(cityId) => {
-              setSelectedCountryCode('BJ');
-              setSelectedCityId(cityId);
-              setSpace('overview');
-            }}
-          />
+          <Suspense fallback={null}>
+            <BeninExploreSection
+              emergencyNumbers={emergencyNumbers}
+              onOpenJourneyCta={onOpenJourneyTab}
+              smartJourneyCtaLabel={smartJourneyCtaLabel}
+              onSelectCityFilter={(cityId) => {
+                setSelectedCountryCode('BJ');
+                setSelectedCityId(cityId);
+                setSpace('overview');
+              }}
+            />
+          </Suspense>
         ) : (
           <CountryExploreSection
             country={activeCountry}
@@ -952,15 +1222,27 @@ export function ExplorerView({
         <>
           {/* Hero Section (Shown on Overview — zero duplicate header CTA) */}
           {space === 'overview' && (
-            <section className="bg-[#0B192C] text-white border-b border-slate-800">
+            <section className="bg-gradient-to-br from-[#071826] via-[#0B2235] to-[#0B2D29] text-white border-b border-emerald-950/60">
               <div className="max-w-7xl mx-auto px-4 md:px-8 py-10 md:py-14 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
                 <div className="lg:col-span-7 flex flex-col justify-center space-y-5">
-                  <p className="text-xs md:text-sm font-medium text-teal-400">
+                  <p className="text-xs md:text-sm font-medium text-teal-300">
                     {activeCountry.code === 'BJ'
-                      ? `${t.hero.kicker} · ${realCount} établissements et sites tiers recensés + ${amaroAccompanimentCount} offres d’accompagnement humain AMARO`
+                      ? `${t.hero.kicker} · ${
+                          isLoadingServices
+                            ? 'Catalogue en cours de synchronisation'
+                            : `${realCount} établissements et sites tiers recensés + ${amaroAccompanimentCount} offres d’accompagnement humain AMARO`
+                        }`
                       : locale === 'fr'
-                      ? `Compagnon Universel de Voyage · Territoire : ${activeCountry.nameFr} (${activeCountry.continent || 'Destination AMARO'}) · ${realCount} prestations réelles recensées`
-                      : `Universal Travel Companion · Territory: ${activeCountry.nameEn} (${activeCountry.continent || 'AMARO Destination'}) · ${realCount} verified real listings`}
+                      ? `Compagnon Universel de Voyage · Territoire : ${activeCountry.nameFr} (${activeCountry.continent || 'Destination AMARO'}) · ${
+                          isLoadingServices
+                            ? 'Synchronisation du répertoire national'
+                            : `${realCount} prestations réelles recensées`
+                        }`
+                      : `Universal Travel Companion · Territory: ${activeCountry.nameEn} (${activeCountry.continent || 'AMARO Destination'}) · ${
+                          isLoadingServices
+                            ? 'Syncing national directory'
+                            : `${realCount} verified real listings`
+                        }`}
                   </p>
                   <h1
                     className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.12]"
@@ -972,7 +1254,7 @@ export function ExplorerView({
                       ? `Explorez ${activeCountry.nameFr}, organisez votre itinéraire et vivez votre carnet de voyage.`
                       : `Explore ${activeCountry.nameEn}, coordinate your itinerary, and keep your digital travel logbook.`}
                   </h1>
-                  <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
+                  <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-2xl">
                     {activeCountry.code === 'BJ'
                       ? t.hero.subtitle
                       : locale === 'fr'
@@ -993,12 +1275,20 @@ export function ExplorerView({
                     </button>
                     <a
                       href="#catalogue-national"
-                      className="min-h-[46px] inline-flex items-center px-5 py-2.5 text-sm font-semibold text-white border border-slate-600 hover:border-slate-400 rounded-xl transition-colors whitespace-nowrap"
+                      className="min-h-[46px] inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-semibold text-white border border-white/25 hover:border-amber-300 rounded-xl transition-colors whitespace-nowrap"
                     >
-                      {t.hero.catalogueCta} ({realCount})
+                      <span>{t.hero.catalogueCta}</span>
+                      {isLoadingServices ? (
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-3.5 w-7 rounded bg-white/25 animate-pulse"
+                        />
+                      ) : (
+                        <span className="tabular-nums">({realCount})</span>
+                      )}
                     </a>
                   </div>
-                  <p className="text-xs text-slate-400 pt-1">
+                  <p className="text-xs text-slate-300 pt-1">
                     {activeCountry.code === 'BJ'
                       ? t.hero.freeNote
                       : locale === 'fr'
@@ -1007,7 +1297,7 @@ export function ExplorerView({
                   </p>
                 </div>
 
-                <div className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 min-h-[240px]">
+                <div className="lg:col-span-5 relative rounded-2xl overflow-hidden border border-white/15 bg-slate-900 min-h-[260px]">
                   {heroImage && !failedImages[heroImage.src] ? (
                     <>
                       <img
@@ -1019,17 +1309,49 @@ export function ExplorerView({
                         }
                         className="w-full h-full object-cover"
                       />
-                      <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-xs text-slate-200">
-                        {heroImage.alt} · {heroImage.license}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+                      {activeCountry.code === 'CI' && (
+                        <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCiHeroSlideIdx(
+                                (prev) =>
+                                  (prev - 1 + CI_HERO_CAROUSEL_SLIDES.length) %
+                                  CI_HERO_CAROUSEL_SLIDES.length
+                              )
+                            }
+                            aria-label="Panorama précédent"
+                            className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg bg-black/55 hover:bg-black/80 text-white border border-white/15"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCiHeroSlideIdx(
+                                (prev) => (prev + 1) % CI_HERO_CAROUSEL_SLIDES.length
+                              )
+                            }
+                            aria-label="Panorama suivant"
+                            className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg bg-black/55 hover:bg-black/80 text-white border border-white/15"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                      <div className="absolute inset-x-0 bottom-0 p-4 text-xs text-slate-200 space-y-0.5">
+                        <p className="font-semibold text-amber-300">{heroImage.alt}</p>
+                        <p className="text-[11px] text-slate-300">{heroImage.license}</p>
                       </div>
                     </>
                   ) : (
                     <div className="w-full h-full flex flex-col justify-between p-6 bg-gradient-to-br from-[#0B192C] via-slate-900 to-slate-800 text-white space-y-4">
-                      <div className="flex items-center justify-between">
-                        <span className="px-3 py-1 rounded-full text-xs font-bold bg-teal-500/20 text-teal-300 border border-teal-500/30">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-teal-300">
                           {activeCountry.code} · {activeCountry.continent || 'AMARO'}
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-400/20 text-amber-300 border border-amber-400/30 font-mono">
+                        <span className="font-semibold text-amber-300 font-mono">
                           Devise : {activeCountry.currency}
                         </span>
                       </div>
@@ -1045,7 +1367,7 @@ export function ExplorerView({
                         <span>Fuseau : {activeCountry.timezone.split(' ')[0]}</span>
                         <span className="inline-flex items-center gap-1 text-amber-400/90 text-xs">
                           <Camera className="w-3.5 h-3.5" />
-                          <span>Photo à ajouter</span>
+                          <span>Il n’y a pas de photo sur le site du prestataire</span>
                         </span>
                       </div>
                     </div>
@@ -1175,23 +1497,103 @@ export function ExplorerView({
             </div>
           </section>
 
+          {/* Featured Official-Photo Listings Carousel (shows verified customPhotoUrl listings without adding fake photos) */}
+          {space === 'overview' &&
+            featuredPhotoItems.length >= 2 &&
+            selectedCityId === 'all' &&
+            selectedCategory === 'all' && (
+              <section className="max-w-7xl mx-auto px-4 md:px-8 pt-2 pb-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-emerald-800 dark:text-teal-400">
+                      Vitrine en images · Sites officiels des établissements
+                    </p>
+                    <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                      Sélection photographiée en {activeCountry.nameFr}
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => scrollFeaturedTrack(-1)}
+                      aria-label="Fiches photographiées précédentes"
+                      className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600 transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollFeaturedTrack(1)}
+                      aria-label="Fiches photographiées suivantes"
+                      className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600 transition-colors"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  ref={featuredTrackRef}
+                  className="flex gap-4 overflow-x-auto snap-x snap-mandatory pb-2 scroll-smooth"
+                >
+                  {featuredPhotoItems.map((item) => {
+                    const photoSrc = item.customPhotoUrl?.trim() || '';
+                    if (!photoSrc || failedImages[`feat-${item.id}`]) return null;
+                    return (
+                      <button
+                        key={`feat-${item.id}`}
+                        type="button"
+                        onClick={() => setDetailItem(item)}
+                        className="snap-start shrink-0 w-[260px] sm:w-[290px] text-left bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl overflow-hidden group hover:border-amber-400 transition-colors"
+                      >
+                        <div className="relative h-36 bg-slate-900 overflow-hidden">
+                          <img
+                            src={photoSrc}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            onError={() =>
+                              setFailedImages((prev) => ({
+                                ...prev,
+                                [`feat-${item.id}`]: true,
+                              }))
+                            }
+                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                          <div className="absolute bottom-2.5 inset-x-3 text-white">
+                            <p className="text-[11px] font-medium text-amber-300 capitalize">
+                              {t.categories[item.category]} · {item.cityId}
+                            </p>
+                            <p className="font-display text-sm font-bold truncate">
+                              {item.title}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                          <span className="truncate font-medium text-emerald-700 dark:text-emerald-400">
+                            Photo site prestataire
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white shrink-0">
+                            {item.priceKnown !== false
+                              ? formatItemPrice(item).split(' (')[0]
+                              : 'Sur devis'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
           {/* Catalogue Filters & Cards */}
           <section
             id="catalogue-national"
             className="max-w-7xl mx-auto px-4 md:px-8 py-4 space-y-5"
           >
-            {/* Search, Origin, Standing / Language & Budget Filter Bar */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Rechercher nom, ville, quartier..."
-                  className="w-full min-h-[44px] pl-10 pr-3 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl outline-none focus:border-[#0B192C] dark:focus:border-amber-400"
-                />
-              </div>
+            {/* Origin, Standing / Language & Budget Filter Bar */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
 
               <select
                 value={originFilter}
@@ -1259,11 +1661,11 @@ export function ExplorerView({
                 </select>
               )}
 
-              <input
-                type="number"
-                min="0"
-                value={maxBudgetXof}
-                onChange={(e) => setMaxBudgetXof(e.target.value)}
+              <NumericField
+                min={0}
+                allowEmptyDefault={0}
+                value={maxBudgetXof.trim() === '' ? NaN : Number(maxBudgetXof)}
+                onValueChange={(next) => setMaxBudgetXof(next > 0 ? String(next) : '')}
                 placeholder={`Plafond tarif connu (${activeCountry.currency})`}
                 className="min-h-[44px] px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl outline-none"
               />
@@ -1300,18 +1702,36 @@ export function ExplorerView({
 
             {/* Results Counter + Optional AMARO Assistance Personnalisée Quick Filter */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span>
-                <strong>{filteredItems.length}</strong> fiche
-                {filteredItems.length > 1 ? 's' : ''} correspondant à votre sélection
-              </span>
+              {isLoadingServices ? (
+                <div
+                  role="status"
+                  aria-busy="true"
+                  className="h-4 w-52 rounded bg-slate-200 dark:bg-slate-800 animate-pulse"
+                >
+                  <span className="sr-only">Chargement du nombre de prestations…</span>
+                </div>
+              ) : (
+                <span>
+                  <strong>{filteredItems.length}</strong> fiche
+                  {filteredItems.length > 1 ? 's' : ''} correspondant à votre sélection
+                </span>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
+                    const assistItem = catalogue.find(
+                      (c) =>
+                        isAmaroOwnAssistanceOffer(c) &&
+                        (c.countryCode || 'CI') === selectedCountryCode &&
+                        (isAdmin || c.status === 'published')
+                    );
                     setSpace('services');
                     setSelectedCategory('translation');
                     setSelectedCityId('all');
-                    setSearchQuery('AMARO Assistance Personnalisée');
+                    if (assistItem) {
+                      setDetailItem(assistItem);
+                    }
                   }}
                   className="min-h-[44px] px-2 py-2 inline-flex items-center text-left font-semibold text-[#0B192C] dark:text-amber-400 hover:underline"
                 >
@@ -1330,7 +1750,9 @@ export function ExplorerView({
             </div>
 
             {/* Service Cards Grid */}
-            {filteredItems.length === 0 ? (
+            {isLoadingServices ? (
+              <ExplorerServiceCardSkeletonGrid count={6} />
+            ) : filteredItems.length === 0 ? (
               <div className="p-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl text-center space-y-2">
                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Aucune prestation ne correspond à ces filtres.
@@ -1383,23 +1805,23 @@ export function ExplorerView({
                                 <span className="text-xs font-semibold text-slate-200 line-clamp-1">
                                   {item.title}
                                 </span>
-                                <span className="text-xs text-amber-300 font-mono">
-                                  Photo du lieu à ajouter
+                                <span className="text-xs text-amber-300 leading-snug max-w-[230px]">
+                                  Il n’y a pas de photo sur le site du prestataire
                                 </span>
                               </div>
                             )}
-                            {isPhotoVerified ? (
+                            {isPhotoVerified && !failedImages[item.id] ? (
                               <div className="absolute top-2.5 left-2.5">
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-500/30 backdrop-blur-xs">
                                   <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                                  <span>Photo certifiée</span>
+                                  <span>Photo site prestataire</span>
                                 </span>
                               </div>
-                            ) : imgMeta.indicator === 'photo_a_ajouter' || !photoSrc ? (
+                            ) : imgMeta.indicator === 'photo_a_ajouter' || !photoSrc || failedImages[item.id] ? (
                               <div className="absolute top-2.5 left-2.5">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-slate-900/80 text-amber-300 border border-amber-500/30 backdrop-blur-xs">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-slate-900/85 text-amber-300 border border-amber-500/30 backdrop-blur-xs">
                                   <Camera className="w-3 h-3 text-amber-400" />
-                                  <span>Photo à ajouter</span>
+                                  <span>Pas de photo sur le site</span>
                                 </span>
                               </div>
                             ) : (
@@ -1488,19 +1910,51 @@ export function ExplorerView({
                               <span className="block text-xs text-slate-500 dark:text-slate-400">
                                 {item.priceRangeNote
                                   ? item.priceRangeNote
+                                  : item.priceKnown === false
+                                  ? 'Prix confirmé avant tout paiement'
                                   : isPartnerVerified
-                                  ? `Marge Partenaire : ${effectiveMarginPct}%${
-                                      flatFee > 0 ? ` + ${flatFee} XOF` : ''
-                                    }`
-                                  : `Frais coordination annuaire : ${effectiveMarginPct}%${
-                                      flatFee > 0 ? ` + ${flatFee} XOF` : ''
-                                    }`}
+                                  ? 'Tarif partenaire · sans frais cachés'
+                                  : 'Tarif indicatif · frais de service affichés avant paiement'}
                               </span>
                             </div>
                             <span className="text-xs text-slate-500 dark:text-slate-400 text-right">
                               {item.capacity} pers. max
                             </span>
                           </div>
+
+                          {(isPartnerVerified || item.activationLevel === 'level_c_instant') && (
+                            isLoadingStocks ? (
+                              <div
+                                role="status"
+                                aria-busy="true"
+                                className="flex items-center gap-2 py-0.5"
+                              >
+                                <span className="sr-only">Vérification des stocks disponibles…</span>
+                                <span
+                                  aria-hidden="true"
+                                  className="h-3.5 w-40 rounded bg-slate-200 dark:bg-slate-800 animate-pulse"
+                                />
+                              </div>
+                            ) : (() => {
+                              const todayIso = new Date().toISOString().slice(0, 10);
+                              const activeForItem = pilotStocks.filter(
+                                (s) =>
+                                  s.serviceId === item.id &&
+                                  s.status === 'active' &&
+                                  s.expiresAt.slice(0, 10) >= todayIso
+                              );
+                              if (activeForItem.length === 0) return null;
+                              const totalRem = activeForItem.reduce(
+                                (acc, s) => acc + Math.max(0, s.totalUnits - s.bookedUnits),
+                                0
+                              );
+                              return (
+                                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                  Stock confirmé · {totalRem} unité{totalRem > 1 ? 's' : ''} disponible{totalRem > 1 ? 's' : ''}
+                                </p>
+                              );
+                            })()
+                          )}
 
                           <button
                             type="button"
@@ -1877,8 +2331,11 @@ export function ExplorerView({
         formattedPrice={detailItem ? formatItemPrice(detailItem) : ''}
         rates={rateInfo?.rates}
         activeStocks={pilotStocks}
+        isLoadingStocks={isLoadingStocks}
         providerOffers={providerOffers}
         approvedReviews={approvedReviews}
+        plannedItems={plannedItems}
+        targetDate={externalJump?.date || actionDate}
         onClose={() => setDetailItem(null)}
         onAddToJourney={(it, prefill) => openActionModal(it, 'folder', prefill)}
         onRequestBooking={(it, prefill) => openActionModal(it, 'booking', prefill)}
@@ -1998,14 +2455,22 @@ export function ExplorerView({
                     onChange={(e) => {
                       const next = e.target.value;
                       setActionDate(next);
-                      if (
-                        selectedItemForAction.item.category === 'accommodation' &&
-                        actionCheckOutDate <= next
-                      ) {
-                        setActionCheckOutDate(
-                          new Date(Date.parse(`${next}T00:00:00Z`) + 86_400_000)
-                            .toISOString()
-                            .slice(0, 10)
+                      if (selectedItemForAction.item.category === 'accommodation') {
+                        if (actionCheckOutDate <= next) {
+                          setActionCheckOutDate(
+                            new Date(Date.parse(`${next}T00:00:00Z`) + 86_400_000)
+                              .toISOString()
+                              .slice(0, 10)
+                          );
+                        }
+                      } else {
+                        setActionTime(
+                          computeSmartSlotTime(
+                            plannedItems,
+                            next,
+                            selectedItemForAction.item.category,
+                            selectedItemForAction.item.durationMinutes
+                          )
                         );
                       }
                     }}
@@ -2035,22 +2500,135 @@ export function ExplorerView({
                 ) : (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Heure de début
+                      Créneau horaire disponible
                     </label>
-                    <input
-                      type="time"
-                      value={actionTime}
-                      onChange={(e) => setActionTime(e.target.value)}
-                      required
-                      className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-                    />
+                    {!useCustomTime && availableTimeSlots.length > 0 ? (
+                      <select
+                        value={
+                          availableTimeSlots.some((s) => s.startTime === actionTime)
+                            ? actionTime
+                            : '__custom__'
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setUseCustomTime(true);
+                          } else {
+                            setActionTime(e.target.value);
+                          }
+                        }}
+                        className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      >
+                        {availableTimeSlots.map((slot) => (
+                          <option key={slot.startTime} value={slot.startTime}>
+                            {slot.label}
+                          </option>
+                        ))}
+                        <option value="__custom__">Horaire personnalisé ({actionTime})</option>
+                      </select>
+                    ) : (
+                      <div className="space-y-1">
+                        <input
+                          type="time"
+                          value={actionTime}
+                          onChange={(e) => setActionTime(e.target.value)}
+                          required
+                          className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                        />
+                        {availableTimeSlots.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUseCustomTime(false);
+                              setActionTime(availableTimeSlots[0].startTime);
+                            }}
+                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 underline"
+                          >
+                            Revenir aux créneaux conseillés ({availableTimeSlots.length})
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
 
+              {selectedItemForAction.item.category === 'transport' && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                    Formule de transport :
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { id: 'single_day' as TransportScope, label: 'Trajet ponctuel' },
+                      { id: 'multi_day' as TransportScope, label: 'Location multi-jours' },
+                      { id: 'daily' as TransportScope, label: 'Forfait journée' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setActionTransportScope(opt.id);
+                          if (opt.id === 'multi_day' && actionCheckOutDate <= actionDate) {
+                            setActionCheckOutDate(
+                              new Date(Date.parse(`${actionDate}T00:00:00Z`) + 86_400_000)
+                                .toISOString()
+                                .slice(0, 10)
+                            );
+                          }
+                        }}
+                        className={`min-h-[40px] px-2.5 py-1.5 rounded-lg font-semibold border text-center transition-colors ${
+                          actionTransportScope === opt.id
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {actionTransportScope === 'multi_day' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Date de fin de location ({actionStayNights} jour{actionStayNights > 1 ? 's' : ''})
+                      </label>
+                      <input
+                        type="date"
+                        min={actionDate}
+                        value={actionCheckOutDate}
+                        onChange={(e) => setActionCheckOutDate(e.target.value)}
+                        required
+                        className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {transportCoverageConflict && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex items-start gap-2 text-xs text-rose-800 dark:text-rose-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{transportCoverageConflict}</span>
+                </div>
+              )}
+
+              {lodgingRoadAdvisory && (
+                <div
+                  className={`p-3 rounded-xl border flex items-start gap-2 text-xs ${
+                    lodgingRoadAdvisory.tooFarSameDay
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                      : 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{lodgingRoadAdvisory.message}</span>
+                </div>
+              )}
+
               {/* Confirmed Pilot Stock Selector when Level C stocks exist */}
               {selectedItemForAction.mode === 'booking' &&
-                (() => {
+                (isLoadingStocks ? (
+                  <ExplorerStockSelectorSkeleton />
+                ) : (() => {
                   const matchingStocks = pilotStocks.filter(
                     (s) =>
                       s.serviceId === selectedItemForAction.item.id &&
@@ -2082,7 +2660,7 @@ export function ExplorerView({
                       </select>
                     </div>
                   );
-                })()}
+                })())}
 
               {/* Real Multi-Offer Steppers from resolveServiceOffers (B1–B4, zero invented room/vehicle names) */}
               <div className="space-y-2">
@@ -2183,14 +2761,11 @@ export function ExplorerView({
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Nombre total de voyageurs
                 </label>
-                <input
-                  type="number"
+                <NumericField
                   min={1}
                   max={50}
                   value={actionParticipants}
-                  onChange={(e) =>
-                    setActionParticipants(Math.max(1, Number(e.target.value) || 1))
-                  }
+                  onValueChange={setActionParticipants}
                   required
                   className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                 />
@@ -2328,7 +2903,11 @@ export function ExplorerView({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingAction || !modalOfferValidation?.valid}
+                  disabled={
+                    isSubmittingAction ||
+                    !modalOfferValidation?.valid ||
+                    Boolean(transportCoverageConflict)
+                  }
                   className="min-h-[44px] px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl"
                 >
                   {isSubmittingAction

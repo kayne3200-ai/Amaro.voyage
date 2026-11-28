@@ -40,6 +40,8 @@ export type ServiceCategory =
   | 'shopping'
   | 'wellness';
 
+export type TransportScope = 'single_day' | 'multi_day' | 'daily';
+
 export type DataOriginType =
   | 'verified_partner'
   | 'public_directory'
@@ -179,6 +181,8 @@ export interface CatalogueItem {
   checkInOutRules?: string;
   bookingModalities?: string;
   contactPhone?: string;
+  contactWhatsapp?: string;
+  contactEmail?: string;
   websiteUrl?: string;
   verificationStatus?: VerificationLevel;
   verificationNote?: string;
@@ -213,6 +217,10 @@ export interface CatalogueItem {
     capacity?: number;
   }>;
   blockedDates?: string[];
+  closedWeekdays?: number[];
+  openSeasons?: string[];
+  openingHours?: string;
+  availabilityStatus?: 'confirmed' | 'a_confirmer';
   providerResponseHours?: number;
   structuredOffers?: ProviderOfferDoc[];
 }
@@ -285,6 +293,18 @@ export interface JourneyFolderDoc {
   manualRefundReason?: string;
   insuranceChecked?: boolean;
   duplicatedFromFolderId?: string;
+  dossierPaymentProvider?: string;
+  dossierOnlineCheckoutId?: string;
+  dossierReceiptNumber?: string;
+  dossierVerificationCode?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  isUrgent?: boolean;
+  urgentReason?: string;
+  dossierFeeDueAt?: string;
+  dossierFeeReminderSentAt?: string;
+  preArrivalReminderSentAt?: string;
+  postDepartureReviewSentAt?: string;
 }
 
 export interface JourneyItemDoc {
@@ -310,6 +330,7 @@ export interface JourneyItemDoc {
   checkOutDate?: string;
   pickupLocation?: string;
   dropoffLocation?: string;
+  transportScope?: TransportScope;
 }
 
 export interface JournalEntryDoc {
@@ -387,6 +408,38 @@ export interface ReservationDoc {
   refundStatus?: 'none' | 'automatic_refund_initiated' | 'refunded';
   clientTxRef?: string;
   paymentMethodDeclared?: string;
+  onlinePaymentProvider?: string;
+  onlineCheckoutId?: string;
+  onlinePaymentRef?: string;
+  paymentVerifiedAtIso?: string;
+  availabilityStatus?: 'confirmed' | 'a_confirmer';
+  isUrgent?: boolean;
+  transportScope?: TransportScope;
+}
+
+export type PaymentGatewayProviderId =
+  | 'paystack'
+  | 'cinetpay'
+  | 'fedapay'
+  | 'stripe'
+  | 'custom_hmac';
+
+export interface PaymentSessionDoc {
+  id: string;
+  reference: string;
+  kind: 'dossier_fee' | 'reservation';
+  provider: PaymentGatewayProviderId;
+  clientId: string;
+  folderId: string;
+  reservationId?: string;
+  amount: number;
+  currency: CurrencyCode;
+  status: 'initiated' | 'succeeded' | 'failed';
+  checkoutId: string;
+  checkoutUrl: string;
+  gatewayRef?: string;
+  verifiedAtIso?: string;
+  createdAtIso: string;
 }
 
 export interface CategoryPaymentSchedule {
@@ -457,6 +510,10 @@ export interface PartnerProfileDoc {
   reservationsCount: number;
   confirmedCount: number;
   paidAmountXof: number;
+  payoutChannel?: 'wave' | 'orange_money' | 'mtn_money' | 'bank_transfer';
+  payoutNumber?: string;
+  payoutHolderName?: string;
+  lastPayoutAtIso?: string;
 }
 
 export interface PartnerReferralDoc {
@@ -475,6 +532,9 @@ export interface PartnerReferralDoc {
   clientPaid: boolean;
   providerSettled: boolean;
   attributionModel: 'first_touch' | 'last_touch';
+  payoutStatus?: 'pending' | 'auto_disbursed' | 'cancelled';
+  autoPayoutRef?: string;
+  paidAtIso?: string;
 }
 
 export interface CulturalStoryDoc {
@@ -517,6 +577,8 @@ export interface SystemSettingDoc {
   dossierVerificationHours?: number; // default 24h
   providerResponseHours?: number; // default 24h
   balancePaymentHours?: number; // default 48h
+  minAdvanceHours?: number; // default 72h (< 72h => demande urgente)
+  dossierFeeDeadlineHours?: number; // default 48h (expiration frais de dossier)
   maxPendingPaymentFolders?: number; // default 1
   abandonmentRiskThreshold?: number; // default 3
   alternativeBudgetTolerancePercent?: number; // default 25%
@@ -705,6 +767,7 @@ export interface AssistantDraftStep {
   isPartnerVerified?: boolean;
   providerId?: string;
   hasPriceToVerify?: boolean;
+  transportScope?: TransportScope;
 }
 
 export interface AssistantDraftItinerary {
@@ -726,10 +789,63 @@ export interface AssistantDraftItinerary {
   dailySteps?: AssistantDraftStep[];
 }
 
+export type AssistantPackTier = 'essential' | 'balanced' | 'comfort';
+
+export interface AssistantPackStep extends AssistantDraftStep {
+  phaseLabel: string;
+  providerPriceXof: number;
+  amaroFeeXof: number;
+  payNowXof: number;
+  payOnSiteXof: number;
+  totalStepXof: number;
+  isBookable: boolean;
+  nightsOrDurationUnits: number;
+  checkOutDate?: string;
+}
+
+export interface AssistantBudgetPack {
+  tier: AssistantPackTier;
+  tierLabel: string;
+  tagline: string;
+  recommended?: boolean;
+  daysCount: number;
+  travelersCount: number;
+  startDate: string;
+  endDate: string;
+  arrivalCityId: string;
+  cities: string[];
+  targetBudgetXof: number;
+  totalEstimatedXof: number;
+  totalPayNowXof: number;
+  totalPayOnSiteXof: number;
+  budgetDeltaXof: number;
+  withinBudget: boolean;
+  bookableStepsCount: number;
+  unconfirmedPriceStepsCount: number;
+  steps: AssistantPackStep[];
+}
+
+export interface AssistantBudgetPacksResponse {
+  countryCode: string;
+  targetBudgetInput: number;
+  inputCurrency: CurrencyCode;
+  targetBudgetXof: number;
+  daysCount: number;
+  travelersCount: number;
+  startDate: string;
+  arrivalCityId: string;
+  packs: AssistantBudgetPack[];
+}
+
 // ===========================================================================
 // PARTENAIRES PILOTES — CONVENTIONNEMENT, STOCKS CONFIRMÉS & NIVEAUX A / B / C
 // ===========================================================================
 export type PilotZoneId =
+  | 'abidjan'
+  | 'grand-bassam'
+  | 'assinie'
+  | 'yamoussoukro'
+  | 'san-pedro'
   | 'cotonou'
   | 'ouidah'
   | 'abomey'
@@ -909,6 +1025,9 @@ export interface UserSavedPreferencesDoc {
   dietaryNotes: string;
   favoriteInterests: string[];
   muteNonEssentialNotifications: boolean;
+  notifyEmail?: boolean;
+  notifySms?: boolean;
+  notifyWhatsapp?: boolean;
   phoneNumberDeclared: string;
   phoneVerified: boolean;
   updatedAtIso: string;
@@ -1164,4 +1283,60 @@ export interface CensusListingDoc {
 }
 
 export const PENDING_ASSISTANT_DRAFT_KEY = 'amaro_pending_assistant_draft_v1';
+
+export interface CommunityPostDoc {
+  id: string;
+  authorId: string;
+  authorName: string;
+  countryCode: string;
+  cityId: string;
+  siteOrPlace: string;
+  title: string;
+  content: string;
+  photoDataUrl: string;
+  likesCount: number;
+  commentsCount: number;
+  lastCommentId?: string;
+  moderationStatus: 'pending' | 'approved' | 'rejected';
+  isPublicCarnet?: boolean;
+  sourceFolderId?: string;
+  revoked?: boolean;
+  createdAtIso: string;
+}
+
+export interface CommunityCommentDoc {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+  moderationStatus: 'approved' | 'rejected';
+  createdAtIso: string;
+}
+
+export interface CountryWaitlistEntryDoc {
+  id: string;
+  countryCode: string;
+  countryName: string;
+  contact: string;
+  note: string;
+  locale: 'fr' | 'en';
+  createdAtIso: string;
+}
+
+export interface ExplorerLastAdditionFeedback {
+  serviceId: string;
+  serviceTitle: string;
+  category: ServiceCategory;
+  cityId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  success: boolean;
+  message: string;
+  warnings?: string[];
+  conflicts?: string[];
+  addedAtNonce: number;
+}
+
 

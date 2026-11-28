@@ -10,6 +10,8 @@
         "accountType": { "type": "string", "enum": ["traveler", "provider"] },
         "preferredLocale": { "type": "string", "enum": ["fr", "en"] },
         "preferredCurrency": { "type": "string", "enum": ["XOF", "EUR", "USD"] },
+        "referredByCode": { "type": "string", "maxLength": 40 },
+        "referredPartnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -31,6 +33,9 @@
         "dietaryNotes": { "type": "string", "maxLength": 500 },
         "favoriteInterests": { "type": "array", "items": { "type": "string" } },
         "muteNonEssentialNotifications": { "type": "boolean" },
+        "notifyEmail": { "type": "boolean" },
+        "notifySms": { "type": "boolean" },
+        "notifyWhatsapp": { "type": "boolean" },
         "phoneNumberDeclared": { "type": "string", "maxLength": 40 },
         "phoneVerified": { "type": "boolean" },
         "updatedAtIso": { "type": "string", "maxLength": 40 },
@@ -187,6 +192,9 @@
         "sacredNotice": { "type": "string", "maxLength": 600 },
         "linkedDirectoryServiceId": { "type": "string", "maxLength": 128 },
         "blockedDates": { "type": "array", "items": { "type": "string" } },
+        "closedWeekdays": { "type": "array", "items": { "type": "integer" } },
+        "openSeasons": { "type": "array", "items": { "type": "integer" } },
+        "openingHours": { "type": "string", "maxLength": 120 },
         "providerResponseHours": { "type": "integer" },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] },
         "imageKey": { "type": "string", "maxLength": 100 },
@@ -240,15 +248,19 @@
             "fees_in_verification",
             "fees_validated",
             "coordinating",
+            "requests_in_progress",
             "partially_confirmed",
             "to_replan",
+            "needs_rescheduling",
             "confirmed",
+            "fully_confirmed",
             "awaiting_balance",
             "paid",
             "active",
             "completed",
             "expired",
             "cancelled",
+            "cancelled_by_client",
             "archived",
             "abandoned"
           ]
@@ -275,6 +287,19 @@
         "manualRefundReason": { "type": "string", "maxLength": 500 },
         "insuranceChecked": { "type": "boolean" },
         "duplicatedFromFolderId": { "type": "string", "maxLength": 128 },
+        "dossierPaymentProvider": { "type": "string", "maxLength": 40 },
+        "dossierOnlineCheckoutId": { "type": "string", "maxLength": 160 },
+        "dossierReceiptNumber": { "type": "string", "maxLength": 80 },
+        "dossierVerificationCode": { "type": "string", "maxLength": 80 },
+        "arrivalFlightTime": { "type": "string", "maxLength": 10 },
+        "returnFlightTime": { "type": "string", "maxLength": 10 },
+        "isUrgent": { "type": "boolean" },
+        "urgentReason": { "type": "string", "maxLength": 240 },
+        "dossierFeeDueAt": { "type": "string", "maxLength": 40 },
+        "dossierFeeReminderSentAt": { "type": "string", "maxLength": 40 },
+        "preArrivalReminderSentAt": { "type": "string", "maxLength": 40 },
+        "postDepartureReviewSentAt": { "type": "string", "maxLength": 40 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -322,6 +347,7 @@
         "selectedOffersJson": { "type": "string", "maxLength": 4000 },
         "hasPriceToVerify": { "type": "boolean" },
         "checkOutDate": { "type": "string", "maxLength": 20 },
+        "transportScope": { "type": "string", "enum": ["single_day", "multi_day", "daily"] },
         "pickupLocation": { "type": "string", "maxLength": 200 },
         "dropoffLocation": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -492,6 +518,7 @@
         "selectedOffersJson": { "type": "string", "maxLength": 4000 },
         "hasPriceToVerify": { "type": "boolean" },
         "checkOutDate": { "type": "string", "maxLength": 20 },
+        "transportScope": { "type": "string", "enum": ["single_day", "multi_day", "daily"] },
         "pickupLocation": { "type": "string", "maxLength": 200 },
         "dropoffLocation": { "type": "string", "maxLength": 200 },
         "isPartialAcceptance": { "type": "boolean" },
@@ -499,6 +526,13 @@
         "acceptedUnitsTotal": { "type": "integer" },
         "clientTxRef": { "type": "string", "maxLength": 120 },
         "paymentMethodDeclared": { "type": "string", "maxLength": 80 },
+        "onlinePaymentProvider": { "type": "string", "maxLength": 40 },
+        "onlineCheckoutId": { "type": "string", "maxLength": 160 },
+        "onlinePaymentRef": { "type": "string", "maxLength": 160 },
+        "paymentVerifiedAtIso": { "type": "string", "maxLength": 40 },
+        "availabilityStatus": { "type": "string", "enum": ["confirmed", "a_confirmer"] },
+        "isUrgent": { "type": "boolean" },
+        "urgentReason": { "type": "string", "maxLength": 240 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -543,6 +577,10 @@
         "reservationsCount": { "type": "integer" },
         "confirmedCount": { "type": "integer" },
         "paidAmountXof": { "type": "number" },
+        "payoutChannel": { "type": "string", "enum": ["wave", "orange_money", "mtn_money", "bank_transfer"] },
+        "payoutNumber": { "type": "string", "maxLength": 60 },
+        "payoutHolderName": { "type": "string", "maxLength": 120 },
+        "lastPayoutAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -593,6 +631,9 @@
         "clientPaid": { "type": "boolean" },
         "providerSettled": { "type": "boolean" },
         "attributionModel": { "type": "string", "enum": ["first_touch", "last_touch"] },
+        "payoutStatus": { "type": "string", "enum": ["pending", "auto_disbursed", "cancelled"] },
+        "autoPayoutRef": { "type": "string", "maxLength": 80 },
+        "paidAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -693,6 +734,8 @@
         "directoryMarginPercent": { "type": "number" },
         "dossierFeeXof": { "type": "number" },
         "dossierVerificationHours": { "type": "number" },
+        "dossierFeeDeadlineHours": { "type": "number" },
+        "minAdvanceHours": { "type": "number" },
         "providerResponseHours": { "type": "number" },
         "balancePaymentHours": { "type": "number" },
         "maxPendingPaymentFolders": { "type": "integer" },
@@ -883,14 +926,14 @@
     },
     "PilotPartner": {
       "title": "PilotPartner",
-      "description": "Confidential administrative CRM and conventioning record for priority Benin pilot hotels and transporters",
+      "description": "Confidential administrative CRM and conventioning record for priority Cote d'Ivoire and Benin pilot hotels and transporters",
       "type": "object",
       "properties": {
         "businessName": { "type": "string", "minLength": 2, "maxLength": 160 },
         "category": { "type": "string", "enum": ["accommodation", "transport"] },
         "cityId": {
           "type": "string",
-          "enum": ["cotonou", "ouidah", "abomey", "grand-popo", "natitingou"]
+          "enum": ["abidjan", "grand-bassam", "assinie", "yamoussoukro", "san-pedro", "cotonou", "ouidah", "abomey", "grand-popo", "natitingou"]
         },
         "coveredZones": { "type": "string", "maxLength": 240 },
         "businessAddress": { "type": "string", "maxLength": 240 },
@@ -985,7 +1028,7 @@
         "category": { "type": "string", "enum": ["accommodation", "transport"] },
         "cityId": {
           "type": "string",
-          "enum": ["cotonou", "ouidah", "abomey", "grand-popo", "natitingou"]
+          "enum": ["abidjan", "grand-bassam", "assinie", "yamoussoukro", "san-pedro", "cotonou", "ouidah", "abomey", "grand-popo", "natitingou"]
         },
         "unitCode": { "type": "string", "minLength": 1, "maxLength": 80 },
         "unitLabel": { "type": "string", "minLength": 2, "maxLength": 160 },
@@ -1210,6 +1253,124 @@
         "updatedAtIso": { "type": "string", "maxLength": 40 }
       },
       "required": ["businessName", "category", "cityId", "cityName", "status", "confidenceLevel", "updatedAtIso"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Traveler community publication on Côte d'Ivoire Accueil with optional photo and counters",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "cityId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "siteOrPlace": { "type": "string", "maxLength": 140 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "photoDataUrl": { "type": "string", "maxLength": 280000 },
+        "likesCount": { "type": "integer", "minimum": 0 },
+        "commentsCount": { "type": "integer", "minimum": 0 },
+        "lastCommentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moderationStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "isPublicCarnet": { "type": "boolean" },
+        "sourceFolderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "countryCode",
+        "cityId",
+        "siteOrPlace",
+        "title",
+        "content",
+        "photoDataUrl",
+        "likesCount",
+        "commentsCount",
+        "moderationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityLike": {
+      "title": "CommunityLike",
+      "description": "Per-user like document under a community post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "createdAt"]
+    },
+    "CommunityComment": {
+      "title": "CommunityComment",
+      "description": "Traveler comment on a community post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "moderationStatus": { "type": "string", "enum": ["approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "text", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "CommunityPostReport": {
+      "title": "CommunityPostReport",
+      "description": "Per-user moderation report against a community post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "reporterId", "reason", "createdAt"]
+    },
+    "CountryWaitlistEntry": {
+      "title": "CountryWaitlistEntry",
+      "description": "Persisted waitlist contact submitted by visitors for upcoming AMARO destinations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "countryCode": { "type": "string", "maxLength": 6 },
+        "countryName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "contact": { "type": "string", "minLength": 6, "maxLength": 140 },
+        "note": { "type": "string", "maxLength": 300 },
+        "locale": { "type": "string", "enum": ["fr", "en"] },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "countryCode", "countryName", "contact", "note", "locale", "createdAtIso", "createdAt"]
+    },
+    "PaymentSession": {
+      "title": "PaymentSession",
+      "description": "Server-managed automated payment checkout session confirmed strictly by signed webhook",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reference": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["dossier_fee", "reservation"] },
+        "provider": { "type": "string", "enum": ["paystack", "cinetpay", "fedapay", "stripe", "custom_hmac"] },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reservationId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["XOF", "EUR", "USD"] },
+        "status": { "type": "string", "enum": ["initiated", "succeeded", "failed"] },
+        "checkoutId": { "type": "string", "maxLength": 160 },
+        "checkoutUrl": { "type": "string", "maxLength": 500 },
+        "gatewayRef": { "type": "string", "maxLength": 160 },
+        "verifiedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reference", "kind", "provider", "clientId", "folderId", "amount", "currency", "status", "checkoutId", "checkoutUrl", "createdAtIso"]
     }
   },
   "firestore": {
@@ -1340,6 +1501,30 @@
     "/census_listings/{censusId}": {
       "schema": { "$ref": "#/entities/CensusListing" },
       "description": "Admin-only Benin web census validation queue"
+    },
+    "/community_posts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Public traveler publications, photos, likes, and comments counter on Accueil"
+    },
+    "/community_posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityLike" },
+      "description": "Per-user like record scoped atomically to parent community post"
+    },
+    "/community_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/CommunityComment" },
+      "description": "Public traveler comments scoped to parent community post"
+    },
+    "/community_posts/{postId}/reports/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityPostReport" },
+      "description": "Moderation report flags scoped per reporter under a community post"
+    },
+    "/country_waitlist/{entryId}": {
+      "schema": { "$ref": "#/entities/CountryWaitlistEntry" },
+      "description": "Admin-readable persisted traveler waitlist contacts for upcoming countries"
+    },
+    "/payment_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PaymentSession" },
+      "description": "Server-only checkout and webhook verification sessions readable by owning client or admin"
     }
   }
 }

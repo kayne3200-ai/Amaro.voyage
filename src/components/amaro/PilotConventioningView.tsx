@@ -29,18 +29,21 @@ import type {
   ReservationDispatchChannel,
   ReservationDoc,
 } from '../../types/amaro';
-import { BENIN_PUBLIC_DIRECTORY } from '../../data/amaroRegistry';
+import { ALL_PUBLIC_DIRECTORIES } from '../../data/amaroRegistry';
 import {
   ACTIVATION_LEVEL_LABELS,
+  ALL_PILOT_PRIORITY_ZONES,
   DISPATCH_CHANNEL_LABELS,
   DISPATCH_STATUS_LABELS,
   generateProspectionDocument,
+  getPilotZoneCountry,
+  getPilotZonesForCountry,
   PILOT_CONVENTION_STATUSES,
-  PILOT_PRIORITY_ZONES,
   PILOT_STATUS_LABELS,
   PROSPECTION_KIT_CATALOGUE,
   type ProspectionTemplateId,
 } from '../../data/pilotConventioningData';
+import { NumericField } from './NumericField';
 
 interface PilotConventioningViewProps {
   pilotPartners: PilotPartnerDoc[];
@@ -84,13 +87,9 @@ type PilotSubSection =
   | 'dispatch'
   | 'kit';
 
-const PRIORITY_ZONE_IDS: ReadonlySet<string> = new Set([
-  'cotonou',
-  'ouidah',
-  'abomey',
-  'grand-popo',
-  'natitingou',
-]);
+const PRIORITY_ZONE_IDS: ReadonlySet<string> = new Set(
+  ALL_PILOT_PRIORITY_ZONES.map((z) => z.id)
+);
 
 function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -113,6 +112,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
   onDeletePilotStock,
   onDispatchReservationAction,
 }) => {
+  const [pilotCountry, setPilotCountry] = useState<'CI' | 'BJ'>('CI');
   const [subSection, setSubSection] = useState<PilotSubSection>('dashboard');
   const [filterZone, setFilterZone] = useState<'all' | PilotZoneId>('all');
   const [filterCategory, setFilterCategory] = useState<'all' | PilotPartnerCategory>('all');
@@ -123,18 +123,21 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
   } | null>(null);
   const [busyAction, setBusyAction] = useState(false);
 
+  const activeZones = useMemo(() => getPilotZonesForCountry(pilotCountry), [pilotCountry]);
+  const activeZoneIds = useMemo(() => new Set(activeZones.map((z) => z.id)), [activeZones]);
+
   // CRM Editor State (All 21 Mandatory Fields from Section 2)
   const [editingPilotId, setEditingPilotId] = useState<string>('');
   const [businessName, setBusinessName] = useState('');
   const [category, setCategory] = useState<PilotPartnerCategory>('accommodation');
-  const [cityId, setCityId] = useState<PilotZoneId>('cotonou');
-  const [coveredZones, setCoveredZones] = useState('Cotonou et agglomération');
+  const [cityId, setCityId] = useState<PilotZoneId>('abidjan');
+  const [coveredZones, setCoveredZones] = useState('Abidjan et agglomération');
   const [businessAddress, setBusinessAddress] = useState('');
   const [businessPhone, setBusinessPhone] = useState('');
   const [businessEmail, setBusinessEmail] = useState('');
   const [officialWebsite, setOfficialWebsite] = useState('');
   const [contactNameAndRole, setContactNameAndRole] = useState('');
-  const [infoSource, setInfoSource] = useState('Répertoire public vérifié Bénin');
+  const [infoSource, setInfoSource] = useState('Répertoire public vérifié Côte d’Ivoire');
   const [verifiedDate, setVerifiedDate] = useState(todayIsoDate());
   const [conventionStatus, setConventionStatus] = useState<PilotConventionStatus>('identified');
   const [contactStatus, setContactStatus] = useState('À contacter');
@@ -209,33 +212,52 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
     setFeedbackBanner({ tone, text });
   };
 
-  // Real directory establishments located in the 5 priority zones and 2 pilot categories (Section 3 — Zero Fictional Data)
+  const handleSwitchPilotCountry = (nextCountry: 'CI' | 'BJ') => {
+    setPilotCountry(nextCountry);
+    setFilterZone('all');
+    if (!editingPilotId) {
+      setCityId(nextCountry === 'CI' ? 'abidjan' : 'cotonou');
+      setCoveredZones(
+        nextCountry === 'CI' ? 'Abidjan et agglomération' : 'Cotonou et agglomération'
+      );
+      setInfoSource(
+        nextCountry === 'CI'
+          ? 'Répertoire public vérifié Côte d’Ivoire'
+          : 'Répertoire public vérifié Bénin'
+      );
+    }
+  };
+
+  // Real directory establishments located in the active country's 5 priority zones and 2 pilot categories (Zero Fictional Data)
   const realTargetedDirectoryItems = useMemo(() => {
-    return BENIN_PUBLIC_DIRECTORY.filter(
+    return ALL_PUBLIC_DIRECTORIES.filter(
       (item) =>
-        PRIORITY_ZONE_IDS.has(item.cityId) &&
+        (item.countryCode || 'BJ') === pilotCountry &&
+        activeZoneIds.has(item.cityId as PilotZoneId) &&
         (item.category === 'accommodation' || item.category === 'transport') &&
         (filterZone === 'all' || item.cityId === filterZone) &&
         (filterCategory === 'all' || item.category === filterCategory)
     );
-  }, [filterZone, filterCategory]);
+  }, [pilotCountry, activeZoneIds, filterZone, filterCategory]);
 
   const filteredPilotPartners = useMemo(() => {
     return pilotPartners.filter((p) => {
+      if (getPilotZoneCountry(p.cityId) !== pilotCountry) return false;
       if (filterZone !== 'all' && p.cityId !== filterZone) return false;
       if (filterCategory !== 'all' && p.category !== filterCategory) return false;
       if (filterStatus !== 'all' && p.conventionStatus !== filterStatus) return false;
       return true;
     });
-  }, [pilotPartners, filterZone, filterCategory, filterStatus]);
+  }, [pilotPartners, pilotCountry, filterZone, filterCategory, filterStatus]);
 
   const filteredPilotStocks = useMemo(() => {
     return pilotStocks.filter((st) => {
+      if (getPilotZoneCountry(st.cityId) !== pilotCountry) return false;
       if (filterZone !== 'all' && st.cityId !== filterZone) return false;
       if (filterCategory !== 'all' && st.category !== filterCategory) return false;
       return true;
     });
-  }, [pilotStocks, filterZone, filterCategory]);
+  }, [pilotStocks, pilotCountry, filterZone, filterCategory]);
 
   // Section 12 — 100% Real Operational Pilot Dashboard Metrics (Zero Fabricated Numbers)
   const dashboardStats = useMemo(() => {
@@ -284,6 +306,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
     ).length;
 
     const scopedServices = allCatalogueServices.filter((s) => {
+      if ((s.countryCode || getPilotZoneCountry(s.cityId)) !== pilotCountry) return false;
       if (filterZone !== 'all' && s.cityId !== filterZone) return false;
       if (filterCategory !== 'all' && s.category !== filterCategory) return false;
       return (
@@ -309,6 +332,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
     ).length;
 
     const scopedReservations = allReservations.filter((r) => {
+      if (getPilotZoneCountry(r.cityId) !== pilotCountry) return false;
       if (filterZone !== 'all' && r.cityId !== filterZone) return false;
       if (filterCategory !== 'all' && r.category !== filterCategory) return false;
       return true;
@@ -348,6 +372,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
     filteredPilotStocks,
     allCatalogueServices,
     allReservations,
+    pilotCountry,
     filterZone,
     filterCategory,
   ]);
@@ -355,17 +380,22 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
   // Synchronize Prospection Document Generator when template or partner changes
   useEffect(() => {
     const selectedPartner = pilotPartners.find((p) => p.id === selectedKitPilotId);
-    const zoneDef = PILOT_PRIORITY_ZONES.find(
-      (z) => z.id === (selectedPartner?.cityId || 'cotonou')
+    const resolvedCountry: 'CI' | 'BJ' = selectedPartner
+      ? getPilotZoneCountry(selectedPartner.cityId)
+      : pilotCountry;
+    const defaultZoneId: PilotZoneId = resolvedCountry === 'CI' ? 'abidjan' : 'cotonou';
+    const zoneDef = ALL_PILOT_PRIORITY_ZONES.find(
+      (z) => z.id === (selectedPartner?.cityId || defaultZoneId)
     );
     const modeKey =
       selectedPartner?.allowedBookingMode && selectedPartner.allowedBookingMode !== 'none'
         ? selectedPartner.allowedBookingMode
         : 'level_b_validation';
     const docContent = generateProspectionDocument(selectedTemplateId, {
+      countryCode: resolvedCountry,
       businessName: selectedPartner?.businessName || '',
       category: selectedPartner?.category || 'accommodation',
-      cityName: zoneDef?.name || 'Cotonou',
+      cityName: zoneDef?.name || (resolvedCountry === 'CI' ? 'Abidjan' : 'Cotonou'),
       businessAddress: selectedPartner?.businessAddress || '',
       contactName: selectedPartner?.contactNameAndRole || '',
       commissionPercent: kitCommissionPct,
@@ -379,20 +409,27 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
     kitCommissionPct,
     kitResponseHours,
     pilotPartners,
+    pilotCountry,
   ]);
 
   const resetPilotForm = () => {
     setEditingPilotId('');
     setBusinessName('');
     setCategory('accommodation');
-    setCityId('cotonou');
-    setCoveredZones('Cotonou et agglomération');
+    setCityId(pilotCountry === 'CI' ? 'abidjan' : 'cotonou');
+    setCoveredZones(
+      pilotCountry === 'CI' ? 'Abidjan et agglomération' : 'Cotonou et agglomération'
+    );
     setBusinessAddress('');
     setBusinessPhone('');
     setBusinessEmail('');
     setOfficialWebsite('');
     setContactNameAndRole('');
-    setInfoSource('Répertoire public vérifié Bénin');
+    setInfoSource(
+      pilotCountry === 'CI'
+        ? 'Répertoire public vérifié Côte d’Ivoire'
+        : 'Répertoire public vérifié Bénin'
+    );
     setVerifiedDate(todayIsoDate());
     setConventionStatus('identified');
     setContactStatus('À contacter');
@@ -412,6 +449,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
   };
 
   const loadPilotIntoForm = (p: PilotPartnerDoc) => {
+    setPilotCountry(getPilotZoneCountry(p.cityId));
     setEditingPilotId(p.id);
     setBusinessName(p.businessName);
     setCategory(p.category);
@@ -477,7 +515,12 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
         businessEmail: '',
         officialWebsite: (item.websiteUrl || '').slice(0, 300),
         contactNameAndRole: '',
-        infoSource: (item.sourceName || 'Répertoire public vérifié Bénin').slice(0, 240),
+        infoSource: (
+          item.sourceName ||
+          (pilotCountry === 'CI'
+            ? 'Répertoire public vérifié Côte d’Ivoire'
+            : 'Répertoire public vérifié Bénin')
+        ).slice(0, 240),
         verifiedDate: item.verifiedAt || todayIsoDate(),
         conventionStatus: initialStatus,
         contactStatus: item.contactPhone
@@ -738,20 +781,47 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
       <div className="border-b border-[var(--color-sand-line)] pb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <p className="text-xs uppercase tracking-widest text-[var(--color-terracotta)] font-semibold">
-            Réseau Commercial Bénin · 5 Zones Prioritaires · Zéro Donnée Fictive
+            Réseau Commercial {pilotCountry === 'CI' ? 'Côte d’Ivoire (Ouvert)' : 'Bénin (Pilote)'} · 5 Zones Prioritaires · Zéro Donnée Fictive
           </p>
           <h3 className="font-serif text-2xl sm:text-3xl font-semibold mt-1">
             Partenaires pilotes — Conventionnement
           </h3>
           <p className="text-xs text-[var(--color-ink-muted)] mt-1 max-w-3xl">
-            Cotonou · Ouidah · Abomey · Grand-Popo · Natitingou. Les notes internes, grilles de
-            négociation et contacts privés restent strictement cloisonnés dans l’espace
-            administrateur et ne sont jamais exposés publiquement.
+            {pilotCountry === 'CI'
+              ? 'Abidjan · Grand-Bassam · Assinie-Mafia · Yamoussoukro · San-Pédro.'
+              : 'Cotonou · Ouidah · Abomey · Grand-Popo · Natitingou.'}{' '}
+            Les notes internes, grilles de négociation et contacts privés restent strictement
+            cloisonnés dans l’espace administrateur et ne sont jamais exposés publiquement.
           </p>
         </div>
 
-        {/* Sub-navigation */}
-        <div className="flex flex-wrap gap-1.5">
+        {/* Country selector + Sub-navigation */}
+        <div className="flex flex-col sm:items-end gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleSwitchPilotCountry('CI')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                pilotCountry === 'CI'
+                  ? 'bg-[#0B192C] text-white'
+                  : 'bg-white border border-[var(--color-sand-line)] text-[var(--color-ink-main)]'
+              }`}
+            >
+              Côte d’Ivoire (5 zones)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchPilotCountry('BJ')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                pilotCountry === 'BJ'
+                  ? 'bg-[#0B192C] text-white'
+                  : 'bg-white border border-[var(--color-sand-line)] text-[var(--color-ink-main)]'
+              }`}
+            >
+              Bénin (5 zones)
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
           {[
             { id: 'dashboard' as const, label: 'Pilotage', icon: Layers },
             { id: 'targeting' as const, label: 'Ciblage 5 zones', icon: Filter },
@@ -779,7 +849,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubSection(tab.id)}
-                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
                     ? 'bg-[var(--color-night-indigo)] text-white'
                     : 'bg-white border border-[var(--color-sand-line)] text-[var(--color-ink-main)] hover:border-[var(--color-terracotta)]'
@@ -790,6 +860,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
               </button>
             );
           })}
+          </div>
         </div>
       </div>
 
@@ -824,8 +895,10 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
             onChange={(e) => setFilterZone(e.target.value as 'all' | PilotZoneId)}
             className="w-full min-h-[44px] px-3 rounded-lg bg-white border border-[var(--color-sand-line)] text-xs"
           >
-            <option value="all">Toutes les 5 zones pilotes</option>
-            {PILOT_PRIORITY_ZONES.map((z) => (
+            <option value="all">
+              Toutes les 5 zones ({pilotCountry === 'CI' ? 'Côte d’Ivoire' : 'Bénin'})
+            </option>
+            {activeZones.map((z) => (
               <option key={z.id} value={z.id}>
                 {z.name} ({z.department})
               </option>
@@ -977,16 +1050,18 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
           {/* Strategic Overview of the 5 Priority Zones */}
           <div className="space-y-3">
             <h4 className="font-serif text-lg font-semibold">
-              Axes de prospection sur les 5 zones prioritaires du Bénin
+              Axes de prospection sur les 5 zones prioritaires (
+              {pilotCountry === 'CI' ? 'Côte d’Ivoire' : 'Bénin'})
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {PILOT_PRIORITY_ZONES.map((z) => {
+              {activeZones.map((z) => {
                 const zoneCrmCount = pilotPartners.filter((p) => p.cityId === z.id).length;
                 const zoneSignedCount = pilotPartners.filter(
                   (p) => p.cityId === z.id && p.conventionSigned
                 ).length;
-                const zoneDirCount = BENIN_PUBLIC_DIRECTORY.filter(
+                const zoneDirCount = ALL_PUBLIC_DIRECTORIES.filter(
                   (d) =>
+                    (d.countryCode || 'BJ') === pilotCountry &&
                     d.cityId === z.id &&
                     (d.category === 'accommodation' || d.category === 'transport')
                 ).length;
@@ -1047,10 +1122,11 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
             <strong className="text-[var(--color-ink-main)]">
               Règle de véracité des sources :
             </strong>{' '}
-            cette table réunit exclusivement des établissements réellement identifiés au Bénin dans
-            le répertoire vérifié d’AMARO.VOYAGE ({realTargetedDirectoryItems.length} entrées sur
-            les 5 zones pilotes). Leur présence ici sert à organiser la prospection et ne constitue
-            jamais une affirmation de partenariat déjà signé.
+            cette table réunit exclusivement des établissements réellement identifiés{' '}
+            {pilotCountry === 'CI' ? 'en Côte d’Ivoire' : 'au Bénin'} dans le répertoire vérifié
+            d’AMARO.VOYAGE ({realTargetedDirectoryItems.length} entrées sur les 5 zones pilotes).
+            Leur présence ici sert à organiser la prospection et ne constitue jamais une affirmation
+            de partenariat déjà signé.
           </div>
 
           <div className="bg-white border border-[var(--color-sand-line)] rounded-xl overflow-x-auto">
@@ -1159,7 +1235,11 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
                   required
                   value={businessName}
                   onChange={(e) => setBusinessName(e.target.value)}
-                  placeholder="Ex. Azalaï Hôtel Cotonou"
+                  placeholder={
+                    pilotCountry === 'CI'
+                      ? 'Ex. Sofitel Abidjan Hôtel Ivoire'
+                      : 'Ex. Azalaï Hôtel Cotonou'
+                  }
                   className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)]"
                 />
               </div>
@@ -1183,9 +1263,9 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
                   onChange={(e) => setCityId(e.target.value as PilotZoneId)}
                   className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] bg-white"
                 >
-                  {PILOT_PRIORITY_ZONES.map((z) => (
+                  {ALL_PILOT_PRIORITY_ZONES.map((z) => (
                     <option key={z.id} value={z.id}>
-                      {z.name}
+                      {z.name} ({z.countryCode})
                     </option>
                   ))}
                 </select>
@@ -1217,7 +1297,7 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
                   type="text"
                   value={businessPhone}
                   onChange={(e) => setBusinessPhone(e.target.value)}
-                  placeholder="+229 ..."
+                  placeholder={pilotCountry === 'CI' ? '+225 ...' : '+229 ...'}
                   className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                 />
               </div>
@@ -1515,22 +1595,20 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
                   </div>
                   <div>
                     <label className="block font-medium mb-1">Tarif public (XOF)</label>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={syncPrice}
-                      onChange={(e) => setSyncPrice(Number(e.target.value || 0))}
+                      onValueChange={setSyncPrice}
                       className="w-full min-h-[44px] px-3 rounded-lg bg-white border border-[var(--color-sand-line)] font-mono"
                     />
                   </div>
                   <div>
                     <label className="block font-medium mb-1">Capacité par unité</label>
-                    <input
-                      type="number"
+                    <NumericField
                       min={1}
                       max={100}
                       value={syncCapacity}
-                      onChange={(e) => setSyncCapacity(Number(e.target.value || 1))}
+                      onValueChange={setSyncCapacity}
                       className="w-full min-h-[44px] px-3 rounded-lg bg-white border border-[var(--color-sand-line)] font-mono"
                     />
                   </div>
@@ -1559,8 +1637,9 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
 
             {filteredPilotPartners.length === 0 ? (
               <div className="bg-white border border-[var(--color-sand-line)] rounded-xl p-8 text-center text-xs text-[var(--color-ink-muted)]">
-                Aucun partenaire pilote enregistré sur ce filtre. Utilisez l’onglet « Ciblage 5
-                zones » pour importer un établissement réel du Bénin ou créez une fiche à gauche.
+                Aucun partenaire pilote enregistré sur ce filtre (
+                {pilotCountry === 'CI' ? 'Côte d’Ivoire' : 'Bénin'}). Utilisez l’onglet « Ciblage
+                5 zones » pour importer un établissement réel ou créez une fiche à gauche.
               </div>
             ) : (
               <div className="space-y-3">
@@ -1756,23 +1835,21 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium mb-1">Capacité passagers / lits</label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={1}
                     max={60}
                     value={stockCapacity}
-                    onChange={(e) => setStockCapacity(Number(e.target.value || 1))}
+                    onValueChange={setStockCapacity}
                     className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                   />
                 </div>
                 <div>
                   <label className="block font-medium mb-1">Capacité bagages</label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
                     max={40}
                     value={stockBaggage}
-                    onChange={(e) => setStockBaggage(Number(e.target.value || 0))}
+                    onValueChange={setStockBaggage}
                     className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                   />
                 </div>
@@ -1824,33 +1901,30 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block font-medium mb-1">Unités confirmées</label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={1}
                     max={500}
                     value={stockTotalUnits}
-                    onChange={(e) => setStockTotalUnits(Number(e.target.value || 1))}
+                    onValueChange={setStockTotalUnits}
                     className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                   />
                 </div>
                 <div>
                   <label className="block font-medium mb-1">Déjà réservées</label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
                     max={stockTotalUnits}
                     value={stockBookedUnits}
-                    onChange={(e) => setStockBookedUnits(Number(e.target.value || 0))}
+                    onValueChange={setStockBookedUnits}
                     className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                   />
                 </div>
                 <div>
                   <label className="block font-medium mb-1">Tarif contrat (XOF)</label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={1}
                     value={stockPrice}
-                    onChange={(e) => setStockPrice(Number(e.target.value || 0))}
+                    onValueChange={setStockPrice}
                     className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                   />
                 </div>
@@ -2216,23 +2290,21 @@ export const PilotConventioningView: React.FC<PilotConventioningViewProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium mb-1">Commission (%)</label>
-                <input
-                  type="number"
+                <NumericField
                   min={0}
                   max={50}
                   value={kitCommissionPct}
-                  onChange={(e) => setKitCommissionPct(Number(e.target.value || 0))}
+                  onValueChange={setKitCommissionPct}
                   className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                 />
               </div>
               <div>
                 <label className="block font-medium mb-1">Délai réponse (h)</label>
-                <input
-                  type="number"
+                <NumericField
                   min={1}
                   max={72}
                   value={kitResponseHours}
-                  onChange={(e) => setKitResponseHours(Number(e.target.value || 12))}
+                  onValueChange={setKitResponseHours}
                   className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--color-sand-line)] font-mono"
                 />
               </div>

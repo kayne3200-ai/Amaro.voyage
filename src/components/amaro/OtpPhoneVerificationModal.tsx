@@ -25,7 +25,7 @@ export function OtpPhoneVerificationModal({
   const [step, setStep] = useState<'phone' | 'otp' | 'success'>('phone');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
-  const [demoCode, setDemoCode] = useState<string>('');
+  const [channelUnconfigured, setChannelUnconfigured] = useState<boolean>(false);
 
   if (!isOpen) return null;
 
@@ -33,10 +33,11 @@ export function OtpPhoneVerificationModal({
     e.preventDefault();
     const clean = phone.replace(/[\s\-\(\)\.]/g, '');
     if (!clean || clean.length < 8) {
-      setError('Veuillez saisir un numéro de téléphone valide avec indicatif pays (ex: +229 97 00 00 00).');
+      setError('Veuillez saisir un numéro de téléphone valide avec indicatif pays (ex: +225 07 00 00 00).');
       return;
     }
     setError('');
+    setChannelUnconfigured(false);
     setLoading(true);
     try {
       const res = await authorizedFetch('/api/amaro/auth/otp/send', {
@@ -46,11 +47,11 @@ export function OtpPhoneVerificationModal({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 503 || data.code === 'OTP_CHANNEL_UNCONFIGURED') {
+          setChannelUnconfigured(true);
+        }
         setError(data.error || 'Impossible d’expédier le code OTP.');
         return;
-      }
-      if (data.demoCode) {
-        setDemoCode(data.demoCode);
       }
       setStep('otp');
     } catch {
@@ -124,9 +125,20 @@ export function OtpPhoneVerificationModal({
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-start gap-2 text-xs text-red-800 dark:text-red-300">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 space-y-2 text-xs text-red-800 dark:text-red-300">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            {channelUnconfigured && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 font-semibold text-slate-800 dark:text-slate-100"
+              >
+                Fermer et conserver mon numéro saisi
+              </button>
+            )}
           </div>
         )}
 
@@ -207,18 +219,6 @@ export function OtpPhoneVerificationModal({
               <strong className="font-mono text-sm text-slate-900 dark:text-slate-100 block">
                 {phone} ({channel === 'whatsapp' ? 'WhatsApp' : 'SMS'})
               </strong>
-              {demoCode && (
-                <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-teal-800 dark:text-teal-300">
-                  <span>Code de démonstration immédiat : </span>
-                  <button
-                    type="button"
-                    onClick={() => setOtpCode(demoCode)}
-                    className="font-mono font-bold underline ml-1"
-                  >
-                    {demoCode} (Cliquer pour insérer)
-                  </button>
-                </div>
-              )}
             </div>
 
             <div className="space-y-1.5">
@@ -232,7 +232,7 @@ export function OtpPhoneVerificationModal({
                 autoFocus
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                placeholder="Ex: 123456"
+                placeholder="Code à 6 chiffres"
                 className="w-full min-h-[44px] px-3 py-2 text-center text-lg font-mono tracking-widest bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
             </div>

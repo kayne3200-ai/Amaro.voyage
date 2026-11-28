@@ -1,13 +1,20 @@
 import type {
+  AssistantBudgetPack,
+  AssistantBudgetPacksResponse,
   AssistantChatHistoryItem,
   AssistantDraftItinerary,
   AssistantDraftStep,
+  AssistantPackStep,
+  AssistantPackTier,
   AssistantQuickAction,
   AssistantSuggestionItem,
   CatalogueItem,
+  CurrencyCode,
   LocaleCode,
   ServiceCategory,
 } from '../types/amaro';
+import { computeCategoryPaymentSchedule } from '../lib/offerEngine';
+import { convertCurrencyAmount, isPunctualUrbanOrDeliveryTransport } from './domainEngine';
 import { BENIN_ACCOMMODATIONS_DIRECTORY } from '../data/beninAccommodations';
 import {
   BENIN_SERVICES_DIRECTORY,
@@ -785,15 +792,18 @@ export function analyzeConversationAndCatalogue(
   );
   const mentionsFamily = /\b(famille|enfants|enfant|bebe|parents|groupe)\b/.test(norm);
 
-  const isGeneralBenin =
-    targetCountryCode === 'BJ' &&
+  const normalizedTargetFr = normalizeText(targetCountryDef.nameFr);
+  const normalizedTargetEn = normalizeText(targetCountryDef.nameEn);
+  const isGeneralCountryQuery =
     !currentCity &&
     !currentCategory &&
     (/\b(connais rien|decouvrir|visiter|parle moi|c est comment|quelles villes|quels endroits|ou aller|je ne sais pas)\b/.test(
       norm
     ) ||
-      norm === 'benin' ||
-      norm === 'le benin');
+      norm === normalizedTargetFr ||
+      norm === `la ${normalizedTargetFr}` ||
+      norm === `le ${normalizedTargetFr}` ||
+      norm === normalizedTargetEn);
 
   let intent: ConversationAnalysis['intent'] = 'tourism_dialogue';
   if (!hasAlphaNum || (norm.length >= 4 && !/[aeiouy]/i.test(norm) && !hasKnownShortToken && !/\b(bjr|bsr|slt|cv|cmb|htl|vtc)\b/.test(norm))) {
@@ -816,7 +826,7 @@ export function analyzeConversationAndCatalogue(
     intent = 'capabilities';
   } else if (wantsPriceInfo && !rememberedCity && !rememberedCategory) {
     intent = 'budget_question';
-  } else if (isGeneralBenin) {
+  } else if (isGeneralCountryQuery) {
     intent = 'general_benin';
   }
 
@@ -1121,6 +1131,48 @@ ${catalogueBlock}
 ${folderBlock}`;
 }
 
+function formatCountryWithArticleFr(code: string, nameFr: string): string {
+  const upper = code.toUpperCase();
+  if (upper === 'CI') return 'la Côte d’Ivoire';
+  if (upper === 'BJ') return 'le Bénin';
+  if (upper === 'SN') return 'le Sénégal';
+  if (upper === 'TG') return 'le Togo';
+  if (upper === 'GH') return 'le Ghana';
+  if (upper === 'FR') return 'la France';
+  if (upper === 'US') return 'les États-Unis';
+  if (/^(le|la|l’|les)\s/i.test(nameFr)) return nameFr;
+  if (/^[aeiouyéèêàî]/i.test(nameFr)) return `l’${nameFr}`;
+  if (/e$/i.test(nameFr)) return `la ${nameFr}`;
+  return `le ${nameFr}`;
+}
+
+function formatCountryInFr(code: string, nameFr: string): string {
+  const upper = code.toUpperCase();
+  if (upper === 'CI') return 'en Côte d’Ivoire';
+  if (upper === 'BJ') return 'au Bénin';
+  if (upper === 'SN') return 'au Sénégal';
+  if (upper === 'TG') return 'au Togo';
+  if (upper === 'GH') return 'au Ghana';
+  if (upper === 'FR') return 'en France';
+  if (upper === 'US') return 'aux États-Unis';
+  if (/^[aeiouyéèêàî]/i.test(nameFr) || /e$/i.test(nameFr)) return `en ${nameFr}`;
+  return `au ${nameFr}`;
+}
+
+function formatCountryOfFr(code: string, nameFr: string): string {
+  const upper = code.toUpperCase();
+  if (upper === 'CI') return 'de Côte d’Ivoire';
+  if (upper === 'BJ') return 'du Bénin';
+  if (upper === 'SN') return 'du Sénégal';
+  if (upper === 'TG') return 'du Togo';
+  if (upper === 'GH') return 'du Ghana';
+  if (upper === 'FR') return 'de France';
+  if (upper === 'US') return 'des États-Unis';
+  if (/^[aeiouyéèêàî]/i.test(nameFr)) return `d’${nameFr}`;
+  if (/e$/i.test(nameFr)) return `de ${nameFr}`;
+  return `du ${nameFr}`;
+}
+
 export function buildResilientHumanReply(
   analysis: ConversationAnalysis,
   locale: LocaleCode
@@ -1132,12 +1184,31 @@ export function buildResilientHumanReply(
     COUNTRIES_REGISTRY[0];
   const counts = computeDynamicCatalogueCounts(getCountryItemsPool(code));
   const cityNames = cDef.cities.slice(0, 4).map((c) => c.name).join(', ');
+  const countryArticleFr = formatCountryWithArticleFr(code, cDef.nameFr);
+  const countryInFr = formatCountryInFr(code, cDef.nameFr);
+  const countryOfFr = formatCountryOfFr(code, cDef.nameFr);
 
   if (code !== 'BJ') {
     if (locale === 'en') {
+      if (analysis.intent === 'unclear_gibberish') {
+        return `Just to be sure I understand: would you like to explore a city in ${cDef.nameEn} (${cityNames}), check prices in ${cDef.currency}, or build a draft itinerary?`;
+      }
       if (analysis.draftItinerary) {
         const d = analysis.draftItinerary;
         return `I prepared a balanced ${d.daysCount}-day draft in ${cDef.nameEn} across ${d.cities.join(' → ')} for ${d.travelersCount} traveler(s), with daily free time.\n• Local currency: ${cDef.currency}.\n• Note: all partner availability and unconfirmed rates are verified before final confirmation.`;
+      }
+      if (analysis.intent === 'itinerary_request') {
+        return `Happy to build a tailored itinerary draft in ${cDef.nameEn} (${cityNames})! Just tell me two simple details:\n1. How many days and how many travelers?\n2. Your main travel focus (culture & heritage, coastal relaxation, highlands/nature, business, or family)?`;
+      }
+      if (analysis.intent === 'capabilities') {
+        return `I help you freely explore ${cDef.nameEn} (${cDef.cities.length} key destinations including ${cityNames}), browse ${counts.thirdPartyCount} referenced establishments and sites (clearly distinguishing verified "Partenaires AMARO" from "Recensé, non vérifié"), and build a balanced itinerary draft in ${cDef.currency}. How many days are you planning?`;
+      }
+      if (analysis.intent === 'general_benin') {
+        const highlights = cDef.cities
+          .slice(0, 5)
+          .map((ct) => `• ${ct.name} (${ct.region}) : ${ct.summaryEn}`)
+          .join('\n');
+        return `${cDef.nameEn} (${counts.thirdPartyCount} referenced places and heritage sites, local currency ${cDef.currency}):\n${highlights}\nHow many days and travelers are you considering?`;
       }
       if (analysis.intent === 'emergency_info') {
         const lines = cDef.emergencyNumbers
@@ -1153,8 +1224,29 @@ export function buildResilientHumanReply(
         ].filter(Boolean).slice(0, 3);
         return `Traveler formalities for ${cDef.nameEn}:\n• ${rules.join('\n• ')}`;
       }
+      if (analysis.intent === 'budget_question') {
+        return `Honest budget overview for ${cDef.nameEn} (${cDef.currency}):\n• Exploration & itinerary draft: 0 ${cDef.currency} (100% free).\n• Payment methods: ${cDef.paymentMethods.join(', ')}.\nTell me your duration and group size for a detailed estimate.`;
+      }
       if (analysis.intent === 'greeting') {
         return `Hello and welcome to AMARO! Would you like to explore ${cDef.nameEn} (${cityNames}) freely or prepare a tailored itinerary draft?`;
+      }
+      if (analysis.intent === 'how_are_you') {
+        return `Doing great, thank you! Ready to help you discover ${cDef.nameEn} (${cityNames}) or organize a balanced trip draft.`;
+      }
+      if (analysis.intent === 'thanks') {
+        return 'My pleasure! Let me know if you want to explore another city or save your itinerary draft.';
+      }
+      if (analysis.intent === 'goodbye') {
+        return 'See you soon on AMARO! Your preparation remains free and accessible anytime.';
+      }
+      if (analysis.noRestaurantInRequestedCity && analysis.activeCityLabel) {
+        const fallbackList = analysis.matchedItems
+          .slice(0, 3)
+          .map((item) => `• [${item.dataOrigin === 'verified_partner' ? 'Partenaire AMARO' : 'Recensé, non vérifié'}] ${item.title} (${item.cityId})`)
+          .join('\n');
+        return fallbackList
+          ? `To be completely transparent, no restaurant is listed yet in ${analysis.activeCityLabel} in our current catalogue. Here are verified dining options already listed in other cities of ${cDef.nameEn}:\n${fallbackList}\n\nWould you still like an itinerary draft for ${analysis.activeCityLabel} (lodging and sites)?`
+          : `No restaurant is listed yet in ${analysis.activeCityLabel} in our ${cDef.nameEn} catalogue. Would you like an itinerary draft with accommodation and cultural sites in ${analysis.activeCityLabel}?`;
       }
       if (analysis.matchedItems.length > 0) {
         const listText = analysis.matchedItems
@@ -1173,13 +1265,16 @@ export function buildResilientHumanReply(
     }
 
     if (analysis.intent === 'unclear_gibberish') {
-      return `Je veux être sûr de bien vous comprendre : souhaitez-vous explorer une ville en ${cDef.nameFr} (${cityNames}), connaître un tarif en ${cDef.currency} ou préparer un brouillon d’itinéraire ?`;
+      return `Je veux être sûr de bien vous comprendre : souhaitez-vous explorer une ville ${countryInFr} (${cityNames}), connaître un tarif en ${cDef.currency} ou préparer un brouillon d’itinéraire ?`;
     }
     if (analysis.intent === 'greeting') {
-      return `Bonjour et bienvenue sur AMARO ! Souhaitez-vous explorer librement ${cDef.nameFr} (${cityNames}) ou préparer un brouillon d’itinéraire en m’indiquant votre durée et le nombre de voyageurs ?`;
+      if (analysis.greetingVariant === 'bonsoir') {
+        return `Bonsoir et bienvenue sur AMARO ! Souhaitez-vous explorer librement ${countryArticleFr} (${cityNames}) ou préparer un brouillon d’itinéraire (indiquez simplement la durée et le nombre de voyageurs) ?`;
+      }
+      return `Bonjour et bienvenue sur AMARO ! Souhaitez-vous explorer librement ${countryArticleFr} (${cityNames}) ou préparer un brouillon d’itinéraire en m’indiquant votre durée et le nombre de voyageurs ?`;
     }
     if (analysis.intent === 'how_are_you') {
-      return `Je vais très bien, merci ! Prêt à vous accompagner pour ${cDef.nameFr} : souhaitez-vous découvrir ${cityNames} ou préparer votre programme ?`;
+      return `Je vais très bien, merci ! Prêt à vous accompagner ${countryInFr} : souhaitez-vous découvrir ${cityNames} ou préparer votre programme ?`;
     }
     if (analysis.intent === 'thanks') {
       return 'Avec plaisir ! Dites-moi si vous souhaitez explorer un autre lieu ou enregistrer votre brouillon.';
@@ -1191,7 +1286,7 @@ export function buildResilientHumanReply(
       const lines = cDef.emergencyNumbers
         .map((e) => `• ${e.serviceFr} : ${e.number} (${e.sourceNote})`)
         .join('\n');
-      return `Voici les numéros d’urgence officiels enregistrés pour ${cDef.nameFr} :\n${lines}`;
+      return `Voici les numéros d’urgence officiels enregistrés pour ${countryArticleFr} :\n${lines}`;
     }
     if (analysis.intent === 'formalities_info') {
       const details = [
@@ -1200,14 +1295,36 @@ export function buildResilientHumanReply(
         cDef.protocols?.electricalPlugs ? `• Prises électriques : ${cDef.protocols.electricalPlugs}` : null,
         ...(cDef.localRulesFr || []).slice(0, 2).map((r) => `• ${r}`),
       ].filter(Boolean);
-      return `Repères pratiques pour voyager en ${cDef.nameFr} :\n${details.join('\n')}`;
+      return `Repères pratiques pour voyager ${countryInFr} :\n${details.join('\n')}`;
     }
     if (analysis.intent === 'budget_question') {
-      return `Repères pour ${cDef.nameFr} :\n• Devise officielle : ${cDef.currency}\n• Moyens de paiement : ${cDef.paymentMethods.join(', ')}\n• Exploration & brouillon d’itinéraire : 100 % gratuits. Les tarifs affichés sont en ${cDef.currency} avec conversion indicative.`;
+      return `Repères budgétaires pour ${countryArticleFr} :\n• Devise officielle : ${cDef.currency}\n• Moyens de paiement : ${cDef.paymentMethods.join(', ')}\n• Exploration & brouillon d’itinéraire : 100 % gratuits. Les tarifs affichés sont en ${cDef.currency} avec conversion indicative.`;
     }
     if (analysis.draftItinerary) {
       const d = analysis.draftItinerary;
-      return `Voici une proposition d’itinéraire sur ${d.daysCount} jours en ${cDef.nameFr} (${d.cities.join(' → ')}) pour ${d.travelersCount} voyageur(s) :\n• Devise locale : ${cDef.currency}${d.onRequestCount > 0 ? ` (${d.onRequestCount} prestation(s) « tarif à vérifier »)` : ''}.\n• Chaque journée conserve une plage de temps libre.`;
+      return `Voici une proposition d’itinéraire sur ${d.daysCount} jours ${countryInFr} (${d.cities.join(' → ')}) pour ${d.travelersCount} voyageur(s) :\n• Devise locale : ${cDef.currency}${d.onRequestCount > 0 ? ` (${d.onRequestCount} prestation(s) « tarif à vérifier »)` : ''}.\n• Chaque journée conserve une plage de temps libre.`;
+    }
+    if (analysis.intent === 'itinerary_request') {
+      return `Avec plaisir pour vous construire un brouillon d’itinéraire réel ${countryInFr} (${cityNames}) ! Pour qu’il vous ressemble en deux repères simples :\n1. Combien de jours et combien de voyageurs prévoyez-vous ?\n2. Quelle est l’intention principale de ce voyage (découverte culturelle, détente balnéaire, nature & montagnes, affaires ou famille) ?`;
+    }
+    if (analysis.intent === 'capabilities') {
+      return `Je vous aide gratuitement à explorer ${countryArticleFr} (${cDef.cities.length} étapes phares dont ${cityNames}), consulter ${counts.thirdPartyCount} établissements et sites référencés (en distinguant clairement nos « Partenaires AMARO » des adresses « Recensé, non vérifié ») et préparer un brouillon d’itinéraire équilibré avec plages de temps libre en ${cDef.currency}. Combien de jours envisagez-vous ?`;
+    }
+    if (analysis.intent === 'general_benin') {
+      const cityHighlights = cDef.cities
+        .slice(0, 5)
+        .map((ct) => `• ${ct.name} (${ct.region}) : ${ct.summaryFr}`)
+        .join('\n');
+      return `${cDef.nameFr} compte actuellement ${counts.thirdPartyCount} adresses et sites recensés en devise ${cDef.currency} :\n${cityHighlights}\nCombien de jours aimeriez-vous partir et dans quel esprit (culture, plages, nature, affaires, famille) ?`;
+    }
+    if (analysis.noRestaurantInRequestedCity && analysis.activeCityLabel) {
+      const fallbackList = analysis.matchedItems
+        .slice(0, 3)
+        .map((item) => `• [${item.dataOrigin === 'verified_partner' ? 'Partenaire AMARO' : 'Recensé, non vérifié'}] ${item.title} (${item.cityId})`)
+        .join('\n');
+      return fallbackList
+        ? `En toute transparence, aucun restaurant n’est encore recensé à ${analysis.activeCityLabel} dans notre catalogue actuel. Voici les tables déjà recensées dans d’autres villes ${countryOfFr} :\n${fallbackList}\n\nSouhaitez-vous que je prépare néanmoins votre brouillon d’itinéraire pour ${analysis.activeCityLabel} (hébergement et sites) ?`
+        : `En toute transparence, aucun restaurant n’est encore recensé à ${analysis.activeCityLabel} dans notre catalogue actuel ${countryOfFr}. Souhaitez-vous que je prépare néanmoins votre brouillon d’itinéraire pour ${analysis.activeCityLabel} (hébergement et sites) ?`;
     }
     if (analysis.matchedItems.length > 0) {
       const listText = analysis.matchedItems
@@ -1228,8 +1345,11 @@ export function buildResilientHumanReply(
         .join('\n');
       const whereLabel = analysis.activeCityLabel
         ? ` à ${analysis.activeCityLabel}`
-        : ` en ${cDef.nameFr}`;
-      return `Voici des options réelles du catalogue AMARO${whereLabel} :\n${listText}`;
+        : ` ${countryInFr}`;
+      const proactivePrompt = analysis.readyToProposeDraft
+        ? 'Je peux préparer votre dossier de voyage et votre agenda. Voulez-vous que je les génère ?'
+        : 'Souhaitez-vous que je les intègre dans un brouillon d’itinéraire (précisez-moi le nombre de jours et de voyageurs) ?';
+      return `Voici des options réelles du catalogue AMARO${whereLabel} :\n${listText}\n\n${proactivePrompt}`;
     }
     return `${cDef.nameFr} compte actuellement ${counts.thirdPartyCount} adresses et sites recensés (${cityNames}) en devise locale (${cDef.currency}), langue(s) : ${cDef.languages.join(', ')}. Combien de jours envisagez-vous ?`;
   }
@@ -1330,3 +1450,447 @@ export function buildResilientHumanReply(
 
   return 'Pour vous préparer une proposition calme et précise, dites-moi simplement : combien de jours souhaitez-vous partir au Bénin, à combien de voyageurs, et quelle est l’intention éventuelle de votre séjour (découverte, retour aux racines, repos, rencontre, célébration) ?';
 }
+
+export function buildThreeBudgetPacks(params: {
+  countryCode?: string;
+  budgetInput: number;
+  currency?: CurrencyCode;
+  daysCount: number;
+  travelersCount: number;
+  startDateIso?: string;
+  arrivalCityId?: string;
+  maxVisitsCityChangeDay?: number;
+  maxVisitsSameCityDay?: number;
+  extraPublishedItems?: CatalogueItem[];
+  rates?: Record<'EUR' | 'XOF' | 'USD', number>;
+}): AssistantBudgetPacksResponse {
+  const targetCountryCode = (params.countryCode || 'CI').toUpperCase();
+  const inputCurrency: CurrencyCode =
+    params.currency === 'EUR' || params.currency === 'USD' ? params.currency : 'XOF';
+  const rates = params.rates || { EUR: 1, XOF: 655.957, USD: 1.08 };
+  const days = Math.min(14, Math.max(2, Math.round(params.daysCount || 4)));
+  const travelers = Math.min(12, Math.max(1, Math.round(params.travelersCount || 2)));
+  const safeBudgetInput = Math.max(25_000, Number(params.budgetInput || 0) || 250_000);
+  const targetBudgetXof = Math.max(
+    25_000,
+    convertCurrencyAmount(safeBudgetInput, inputCurrency, 'XOF', rates)
+  );
+  const startIso =
+    params.startDateIso && /^\d{4}-\d{2}-\d{2}$/.test(params.startDateIso)
+      ? params.startDateIso
+      : addDaysIso(new Date().toISOString().slice(0, 10), 14);
+  const endIso = addDaysIso(startIso, days - 1);
+
+  const countryDef =
+    COUNTRIES_REGISTRY.find((c) => c.code === targetCountryCode) ||
+    COUNTRIES_REGISTRY.find((c) => c.code === 'CI');
+  const defaultCities = (countryDef?.cities || []).map((c) => c.id);
+  const arrivalCityId =
+    params.arrivalCityId && defaultCities.includes(params.arrivalCityId)
+      ? params.arrivalCityId
+      : defaultCities[0] || (targetCountryCode === 'BJ' ? 'cotonou' : 'abidjan');
+
+  const catalogPool = getCountryItemsPool(targetCountryCode, params.extraPublishedItems).filter(
+    (it) =>
+      it.status === 'published' &&
+      it.dataOrigin !== 'demo_test' &&
+      !isAmaroOwnAssistanceOffer(it) &&
+      (it as unknown as { activationLevel?: string }).activationLevel !== 'level_a_verified'
+  );
+
+  const byId = new Map<string, CatalogueItem>();
+  for (const it of catalogPool) {
+    const prev = byId.get(it.id);
+    if (!prev || it.dataOrigin === 'verified_partner') {
+      byId.set(it.id, it);
+    }
+  }
+  const allItems = Array.from(byId.values());
+
+  const itemPriceXof = (it: CatalogueItem): number => {
+    if (it.priceKnown === false || !it.priceAmount || it.priceAmount <= 0) return 0;
+    const itemCur: CurrencyCode =
+      it.currency === 'EUR' || it.currency === 'USD' ? it.currency : 'XOF';
+    return convertCurrencyAmount(it.priceAmount, itemCur, 'XOF', rates);
+  };
+
+  const lodgings = allItems.filter((i) => i.category === 'accommodation');
+  const transports = allItems.filter(
+    (i) =>
+      i.category === 'transport' &&
+      !isPunctualUrbanOrDeliveryTransport({
+        providerId: i.providerId,
+        serviceId: i.id,
+        serviceTitle: i.title,
+      })
+  );
+  const fallbackTransports =
+    transports.length > 0 ? transports : allItems.filter((i) => i.category === 'transport');
+  const sites = allItems.filter((i) => i.category === 'site');
+  const restaurants = allItems.filter((i) => i.category === 'restaurant');
+  const wellnessAndCulture = allItems.filter(
+    (i) => i.category === 'wellness' || i.category === 'translation' || i.category === 'shopping'
+  );
+
+  const sortForTier = (
+    list: CatalogueItem[],
+    tier: AssistantPackTier,
+    preferredCity?: string
+  ): CatalogueItem[] => {
+    return [...list].sort((a, b) => {
+      if (preferredCity) {
+        const ac = a.cityId === preferredCity ? 1 : 0;
+        const bc = b.cityId === preferredCity ? 1 : 0;
+        if (ac !== bc) return bc - ac;
+      }
+      const ak = a.priceKnown !== false && itemPriceXof(a) > 0 ? 1 : 0;
+      const bk = b.priceKnown !== false && itemPriceXof(b) > 0 ? 1 : 0;
+      if (ak !== bk) return bk - ak;
+      const ap = itemPriceXof(a);
+      const bp = itemPriceXof(b);
+      if (tier === 'essential') {
+        if (ap !== bp) return ap - bp;
+        return (b.dataOrigin === 'verified_partner' ? 1 : 0) - (a.dataOrigin === 'verified_partner' ? 1 : 0);
+      }
+      if (tier === 'comfort') {
+        const av = a.dataOrigin === 'verified_partner' ? 1 : 0;
+        const bv = b.dataOrigin === 'verified_partner' ? 1 : 0;
+        if (av !== bv) return bv - av;
+        return bp - ap;
+      }
+      // balanced: verified_partner first, then mid-price close to targetBudget / days
+      const av = a.dataOrigin === 'verified_partner' ? 1 : 0;
+      const bv = b.dataOrigin === 'verified_partner' ? 1 : 0;
+      if (av !== bv) return bv - av;
+      const idealDaily = Math.max(25_000, Math.round(targetBudgetXof / Math.max(2, days)));
+      return Math.abs(ap - idealDaily * 0.4) - Math.abs(bp - idealDaily * 0.4);
+    });
+  };
+
+  const makePackStep = (paramsStep: {
+    dayIndex: number;
+    date: string;
+    startTime: string;
+    endTime: string;
+    durationMinutes: number;
+    phaseLabel: string;
+    item: CatalogueItem;
+    units: number;
+    notes: string;
+    checkOutDate?: string;
+    restaurantBookingType?: 'table_simple' | 'menu_fixe';
+  }): AssistantPackStep => {
+    const { item, units } = paramsStep;
+    const priceKnown = item.priceKnown !== false && itemPriceXof(item) > 0;
+    const rawProviderXof = priceKnown ? itemPriceXof(item) * units : 0;
+    const circuit = item.dataOrigin === 'verified_partner' ? 'B' : 'A';
+    const sched = computeCategoryPaymentSchedule({
+      category: item.category,
+      circuit,
+      providerPrice: rawProviderXof,
+      currency: 'XOF',
+      restaurantBookingType: paramsStep.restaurantBookingType || 'table_simple',
+    });
+
+    const isFree = false;
+    return {
+      dayIndex: paramsStep.dayIndex,
+      date: paramsStep.date,
+      startTime: paramsStep.startTime,
+      endTime: paramsStep.endTime,
+      durationMinutes: paramsStep.durationMinutes,
+      cityId: item.cityId || arrivalCityId,
+      category: item.category,
+      serviceId: item.id,
+      serviceTitle: item.title,
+      dataOrigin: item.dataOrigin,
+      priceKnown,
+      estimatedCostXof: sched.totalClientPrice,
+      isFreeTimeBlock: isFree,
+      notes: paramsStep.notes,
+      providerId: item.providerId,
+      isPartnerVerified: item.dataOrigin === 'verified_partner',
+      hasPriceToVerify: !priceKnown,
+      phaseLabel: paramsStep.phaseLabel,
+      providerPriceXof: sched.providerPrice,
+      amaroFeeXof: sched.amaroFee,
+      payNowXof: sched.payNowAmount,
+      payOnSiteXof: sched.payOnSiteAmount,
+      totalStepXof: sched.totalClientPrice,
+      isBookable: true,
+      nightsOrDurationUnits: units,
+      checkOutDate: paramsStep.checkOutDate,
+    };
+  };
+
+  const buildPack = (
+    tier: AssistantPackTier,
+    tierLabel: string,
+    tagline: string,
+    recommended: boolean
+  ): AssistantBudgetPack => {
+    const nights = Math.max(1, days - 1);
+    const lodgCandidates = sortForTier(lodgings, tier, arrivalCityId);
+    let chosenLodging: CatalogueItem | null = null;
+    if (lodgCandidates.length > 0) {
+      if (tier === 'essential') {
+        chosenLodging = lodgCandidates[0];
+      } else if (tier === 'balanced') {
+        // Pick an option whose nights fit cleanly inside ~55% of target budget when possible
+        const maxLodgingPerNight = (targetBudgetXof * 0.55) / nights;
+        chosenLodging =
+          lodgCandidates.find((l) => {
+            const p = itemPriceXof(l);
+            return p > 0 && p <= maxLodgingPerNight;
+          }) || lodgCandidates[Math.min(1, lodgCandidates.length - 1)];
+      } else {
+        chosenLodging = lodgCandidates[0];
+      }
+    }
+
+    const transportCandidates = sortForTier(fallbackTransports, tier, arrivalCityId);
+    const chosenTransport = transportCandidates[0] || null;
+
+    const sortedSites = sortForTier(sites, tier, arrivalCityId);
+    const sortedRestaurants = sortForTier(restaurants, tier, arrivalCityId);
+    const sortedExtra = sortForTier(wellnessAndCulture, tier, arrivalCityId);
+
+    const steps: AssistantPackStep[] = [];
+    const usedSiteIds = new Set<string>();
+    const usedExtraIds = new Set<string>();
+    const roomsNeeded = chosenLodging
+      ? Math.max(1, Math.ceil(travelers / Math.max(1, chosenLodging.capacity || 2)))
+      : 1;
+
+    // 1. Jour 1 — Transfert d'arrivée
+    if (chosenTransport) {
+      steps.push(
+        makePackStep({
+          dayIndex: 1,
+          date: startIso,
+          startTime: '09:00',
+          endTime: '11:00',
+          durationMinutes: 120,
+          phaseLabel: 'Arrivée & Accueil',
+          item: chosenTransport,
+          units: 1,
+          notes: `Accueil à l’arrivée (${arrivalCityId}) et transfert vers votre hébergement`,
+        })
+      );
+    }
+
+    // 2. Jour 1 — Hébergement du séjour complet (Arrivée -> Départ)
+    if (chosenLodging) {
+      steps.push(
+        makePackStep({
+          dayIndex: 1,
+          date: startIso,
+          startTime: '14:00',
+          endTime: '16:00',
+          durationMinutes: 120,
+          phaseLabel: `Hébergement (${nights} nuit${nights > 1 ? 's' : ''})`,
+          item: chosenLodging,
+          units: nights * roomsNeeded,
+          notes: `Séjour complet du ${startIso} au ${endIso} (${nights} nuit${nights > 1 ? 's' : ''}, ${roomsNeeded} chambre${roomsNeeded > 1 ? 's' : ''})`,
+          checkOutDate: endIso,
+        })
+      );
+    }
+
+    // 3. Programme jour par jour (Activités + Tables + Temps libre quotidien)
+    const maxVisitsPerDay = tier === 'essential' ? 1 : Math.min(2, params.maxVisitsSameCityDay ?? 2);
+    for (let d = 0; d < days; d++) {
+      const dayNumber = d + 1;
+      const dateIso = addDaysIso(startIso, d);
+      const isLastDay = d === days - 1;
+      const primaryCity = chosenLodging?.cityId || arrivalCityId;
+
+      if (!isLastDay) {
+        // Découverte / Sites
+        const visitsForDay = d === 0 ? 1 : maxVisitsPerDay;
+        let addedToday = 0;
+        for (const site of sortedSites) {
+          if (addedToday >= visitsForDay) break;
+          if (usedSiteIds.has(site.id)) continue;
+          if (d === 0 && site.cityId !== primaryCity && sortedSites.some((s) => !usedSiteIds.has(s.id) && s.cityId === primaryCity)) {
+            continue;
+          }
+          usedSiteIds.add(site.id);
+          const startT = d === 0 ? '16:30' : addedToday === 0 ? '09:30' : '14:30';
+          const endT = d === 0 ? '18:00' : addedToday === 0 ? '11:30' : '16:30';
+          steps.push(
+            makePackStep({
+              dayIndex: dayNumber,
+              date: dateIso,
+              startTime: startT,
+              endTime: endT,
+              durationMinutes: 120,
+              phaseLabel: `Découverte Jour ${dayNumber}`,
+              item: site,
+              units: travelers,
+              notes: `Visite organisée pour ${travelers} voyageur${travelers > 1 ? 's' : ''}`,
+            })
+          );
+          addedToday += 1;
+        }
+
+        // Restaurant (pour Packs Équilibre & Confort dès le Jour 1/2, ou Essentiel le Jour 2)
+        const shouldAddDining =
+          sortedRestaurants.length > 0 &&
+          ((tier === 'essential' && d === 1) ||
+            (tier === 'balanced' && d % 2 === 0) ||
+            tier === 'comfort');
+        if (shouldAddDining) {
+          const rest = sortedRestaurants[d % sortedRestaurants.length];
+          steps.push(
+            makePackStep({
+              dayIndex: dayNumber,
+              date: dateIso,
+              startTime: '19:30',
+              endTime: '21:15',
+              durationMinutes: 105,
+              phaseLabel: `Table & Dégustation Jour ${dayNumber}`,
+              item: rest,
+              units: travelers,
+              notes: `Réservation de table pour ${travelers} convive${travelers > 1 ? 's' : ''}`,
+              restaurantBookingType: 'table_simple',
+            })
+          );
+        }
+
+        // Extra Bien-être / Artisanat / Guide sur Pack Confort (ou Équilibre jour milieu)
+        const shouldAddExtra =
+          sortedExtra.length > 0 &&
+          ((tier === 'comfort' && d >= 1) || (tier === 'balanced' && d === Math.floor(days / 2)));
+        if (shouldAddExtra) {
+          const extra = sortedExtra.find((e) => !usedExtraIds.has(e.id)) || sortedExtra[0];
+          if (extra) {
+            usedExtraIds.add(extra.id);
+            steps.push(
+              makePackStep({
+                dayIndex: dayNumber,
+                date: dateIso,
+                startTime: '16:45',
+                endTime: '18:15',
+                durationMinutes: 90,
+                phaseLabel: `Expérience sélectionnée Jour ${dayNumber}`,
+                item: extra,
+                units: travelers,
+                notes: `Moment d’immersion / bien-être inclus dans le ${tierLabel}`,
+              })
+            );
+          }
+        }
+      }
+
+      // Temps libre quotidien (respiration)
+      steps.push({
+        dayIndex: dayNumber,
+        date: dateIso,
+        startTime: isLastDay ? '10:00' : '12:15',
+        endTime: isLastDay ? '12:00' : '13:45',
+        durationMinutes: isLastDay ? 120 : 90,
+        cityId: primaryCity,
+        category: 'site',
+        serviceId: `free-time-pack-${tier}-d${dayNumber}`,
+        serviceTitle: isLastDay
+          ? 'Temps libre, préparation des bagages & derniers souvenirs'
+          : 'Temps libre & flânerie personnelle (aucune prestation imposée)',
+        dataOrigin: 'public_directory',
+        priceKnown: true,
+        estimatedCostXof: 0,
+        isFreeTimeBlock: true,
+        notes: 'Plage libre incluse pour préserver votre rythme',
+        hasPriceToVerify: false,
+        phaseLabel: isLastDay ? 'Matinée de départ' : 'Respiration quotidienne',
+        providerPriceXof: 0,
+        amaroFeeXof: 0,
+        payNowXof: 0,
+        payOnSiteXof: 0,
+        totalStepXof: 0,
+        isBookable: false,
+        nightsOrDurationUnits: 1,
+      });
+    }
+
+    // 4. Dernier jour — Transfert retour / Départ (même transporteur principal)
+    if (chosenTransport) {
+      steps.push(
+        makePackStep({
+          dayIndex: days,
+          date: endIso,
+          startTime: '15:00',
+          endTime: '17:00',
+          durationMinutes: 120,
+          phaseLabel: 'Transfert Départ',
+          item: chosenTransport,
+          units: 1,
+          notes: `Transfert retour jusqu’au départ (${arrivalCityId}) — même transporteur principal`,
+        })
+      );
+    }
+
+    const totalEstimatedXof = steps.reduce((acc, s) => acc + s.totalStepXof, 0);
+    const totalPayNowXof = steps.reduce((acc, s) => acc + s.payNowXof, 0);
+    const totalPayOnSiteXof = steps.reduce((acc, s) => acc + s.payOnSiteXof, 0);
+    const bookableStepsCount = steps.filter((s) => s.isBookable).length;
+    const unconfirmedPriceStepsCount = steps.filter((s) => s.isBookable && !s.priceKnown).length;
+    const cities = Array.from(new Set(steps.map((s) => s.cityId).filter(Boolean)));
+
+    return {
+      tier,
+      tierLabel,
+      tagline,
+      recommended,
+      daysCount: days,
+      travelersCount: travelers,
+      startDate: startIso,
+      endDate: endIso,
+      arrivalCityId,
+      cities: cities.length > 0 ? cities : [arrivalCityId],
+      targetBudgetXof,
+      totalEstimatedXof,
+      totalPayNowXof,
+      totalPayOnSiteXof,
+      budgetDeltaXof: targetBudgetXof - totalEstimatedXof,
+      withinBudget: totalEstimatedXof <= targetBudgetXof * 1.05,
+      bookableStepsCount,
+      unconfirmedPriceStepsCount,
+      steps,
+    };
+  };
+
+  const packs: AssistantBudgetPack[] = [
+    buildPack(
+      'essential',
+      'Pack 1 · Essentiel',
+      'Le parcours complet arrivée-départ optimisé pour rester sous votre budget.',
+      false
+    ),
+    buildPack(
+      'balanced',
+      'Pack 2 · Équilibre AMARO',
+      'Le meilleur compromis confort, adresses vérifiées et découvertes quotidiennes.',
+      true
+    ),
+    buildPack(
+      'comfort',
+      'Pack 3 · Confort & Immersion',
+      'Hébergement premium, chauffeur dédié, tables gastronomiques et expériences culturelles.',
+      false
+    ),
+  ];
+
+  return {
+    countryCode: targetCountryCode,
+    targetBudgetInput: safeBudgetInput,
+    inputCurrency,
+    targetBudgetXof,
+    daysCount: days,
+    travelersCount: travelers,
+    startDate: startIso,
+    arrivalCityId,
+    packs,
+  };
+}
+

@@ -16,7 +16,9 @@ import type {
   ServiceCategory,
   VerificationLevel,
 } from '../../types/amaro';
-import { COUNTRIES_REGISTRY, EDITORIAL_IMAGES } from '../../data/amaroRegistry';
+import { EDITORIAL_IMAGES } from '../../data/editorialMedia';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
+import { NumericField } from './NumericField';
 
 export type AdminCatalogueModalMode = 'edit' | 'price' | 'photo';
 
@@ -111,12 +113,14 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
 
+  const countriesRegistry = useCountriesRegistry(countryCode, isOpen);
+
   const countryDef = useMemo(
     () =>
-      COUNTRIES_REGISTRY.find((c) => c.code === countryCode) ||
-      COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-      COUNTRIES_REGISTRY[0],
-    [countryCode]
+      countriesRegistry.find((c) => c.code === countryCode) ||
+      countriesRegistry.find((c) => c.code === 'CI') ||
+      countriesRegistry[0],
+    [countriesRegistry, countryCode]
   );
 
   useEffect(() => {
@@ -149,7 +153,7 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
       setVerifiedAt(item.verifiedAt ? item.verifiedAt.slice(0, 10) : '');
     } else {
       const nextCode = (defaultCountryCode || 'CI').toUpperCase();
-      const targetC = COUNTRIES_REGISTRY.find((c) => c.code === nextCode);
+      const targetC = countriesRegistry.find((c) => c.code === nextCode);
       const fallbackCity =
         defaultCityId && defaultCityId !== 'all'
           ? defaultCityId
@@ -321,14 +325,14 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
                     onChange={(e) => {
                       const next = e.target.value;
                       setCountryCode(next);
-                      const found = COUNTRIES_REGISTRY.find((c) => c.code === next);
+                      const found = countriesRegistry.find((c) => c.code === next);
                       if (found?.cities[0]?.id) {
                         setCityId(found.cities[0].id);
                       }
                     }}
                     className="w-full min-h-[44px] px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                   >
-                    {COUNTRIES_REGISTRY.map((c) => (
+                    {countriesRegistry.map((c) => (
                       <option key={c.code} value={c.code}>
                         {c.nameFr} ({c.code})
                       </option>
@@ -451,12 +455,11 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Capacité (pers. max)
                   </label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={1}
                     max={1000}
                     value={capacity}
-                    onChange={(e) => setCapacity(Math.max(1, Number(e.target.value) || 1))}
+                    onValueChange={(next) => setCapacity(Math.max(1, next))}
                     className="w-full min-h-[44px] px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                   />
                 </div>
@@ -499,12 +502,11 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Tarif de référence ({countryDef?.currency || 'XOF'})
                   </label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
                     value={priceAmount}
                     disabled={!priceKnown}
-                    onChange={(e) => setPriceAmount(Math.max(0, Number(e.target.value) || 0))}
+                    onValueChange={(next) => setPriceAmount(Math.max(0, next))}
                     className="w-full min-h-[44px] px-3 py-2 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-50"
                   />
                 </div>

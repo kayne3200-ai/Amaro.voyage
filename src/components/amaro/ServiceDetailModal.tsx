@@ -23,17 +23,25 @@ import {
 import type {
   CatalogueItem,
   CurrencyCode,
+  JourneyItemDoc,
   LocaleCode,
   PartnerActivationLevel,
   PilotStockDoc,
   ProviderOfferDoc,
   StandingLevel,
+  TransportScope,
   TravelerReviewDoc,
 } from '../../types/amaro';
-import { EDITORIAL_IMAGES, resolveItemEditorialImage } from '../../data/amaroRegistry';
+import {
+  computeSmartSlotTime,
+  getAvailableTimeSlotsForDay,
+  inferTransportScope,
+} from '../../lib/scheduleSlotHelper';
+import { EDITORIAL_IMAGES, resolveItemEditorialImage } from '../../data/editorialMedia';
 import { ACTIVATION_LEVEL_LABELS } from '../../data/pilotConventioningData';
 import { TRANSLATIONS } from '../../i18n/translations';
 import { ListingTrustBadge } from './ListingTrustBadge';
+import { NumericField } from './NumericField';
 import {
   isAmaroOwnAssistanceOffer,
   isSacredOrCeremonialItem,
@@ -72,6 +80,7 @@ export interface ServiceBookingPrefill {
   date?: string;
   time?: string;
   checkOutDate?: string;
+  transportScope?: TransportScope;
   participants?: number;
   pickupLocation?: string;
   dropoffLocation?: string;
@@ -88,8 +97,11 @@ interface ServiceDetailModalProps {
   formattedPrice: string;
   rates?: Record<'EUR' | 'XOF' | 'USD', number>;
   activeStocks?: PilotStockDoc[];
+  isLoadingStocks?: boolean;
   providerOffers?: ProviderOfferDoc[];
   approvedReviews?: TravelerReviewDoc[];
+  plannedItems?: JourneyItemDoc[];
+  targetDate?: string;
   onClose: () => void;
   onAddToJourney: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void;
   onRequestBooking: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void;
@@ -115,8 +127,11 @@ export function ServiceDetailModal({
   formattedPrice,
   rates,
   activeStocks = [],
+  isLoadingStocks = false,
   providerOffers = [],
   approvedReviews = [],
+  plannedItems = [],
+  targetDate,
   onClose,
   onAddToJourney,
   onRequestBooking,
@@ -128,12 +143,17 @@ export function ServiceDetailModal({
   onAdminEditPhoto,
   onAdminDelete,
 }: ServiceDetailModalProps) {
-  const defaultDate = useMemo(() => addDaysIso(new Date().toISOString().slice(0, 10), 7), []);
+  const defaultDate = useMemo(
+    () => targetDate || addDaysIso(new Date().toISOString().slice(0, 10), 7),
+    [targetDate]
+  );
   const [prefillDate, setPrefillDate] = useState<string>(defaultDate);
   const [prefillCheckOutDate, setPrefillCheckOutDate] = useState<string>(() =>
     addDaysIso(defaultDate, 1)
   );
   const [prefillTime, setPrefillTime] = useState<string>('14:00');
+  const [useCustomPrefillTime, setUseCustomPrefillTime] = useState<boolean>(false);
+  const [transportScope, setTransportScope] = useState<TransportScope>('single_day');
   const [participants, setParticipants] = useState<number>(2);
   const [pickupLocation, setPickupLocation] = useState<string>('');
   const [dropoffLocation, setDropoffLocation] = useState<string>('');
@@ -144,26 +164,55 @@ export function ServiceDetailModal({
   const [maxPriceXofFilter, setMaxPriceXofFilter] = useState<string>('');
   const [acOnlyFilter, setAcOnlyFilter] = useState<boolean>(false);
   const [driverFilter, setDriverFilter] = useState<'all' | 'with_driver' | 'without_driver'>('all');
+  const [detailImgError, setDetailImgError] = useState<boolean>(false);
+  const [restaurantBookingType, setRestaurantBookingType] = useState<'table_simple' | 'menu_fixe'>('table_simple');
+  const [fixedMenuPrice, setFixedMenuPrice] = useState<number>(15000);
 
   const resolvedOffers = useMemo(
     () => (item ? resolveServiceOffers(item, providerOffers) : []),
     [item, providerOffers]
   );
 
+  const availableSlots = useMemo(() => {
+    if (!item || item.category === 'accommodation') return [];
+    return getAvailableTimeSlotsForDay({
+      existingItems: plannedItems,
+      date: prefillDate,
+      cityId: item.cityId,
+      category: item.category,
+      durationMinutes: item.durationMinutes,
+      openingHours: item.openingHours,
+    });
+  }, [item, plannedItems, prefillDate]);
+
   useEffect(() => {
     if (!item) return;
+    setDetailImgError(false);
     setMinCapacityFilter('');
     setMaxPriceXofFilter('');
     setAcOnlyFilter(false);
     setDriverFilter('all');
+    setRestaurantBookingType('table_simple');
+    setFixedMenuPrice(15000);
+    setUseCustomPrefillTime(false);
+    setTransportScope(
+      item.category === 'transport'
+        ? inferTransportScope({ serviceId: item.id, serviceTitle: item.title })
+        : 'single_day'
+    );
     setParticipants(Math.min(2, Math.max(1, item.capacity || 2)));
-    setPrefillTime(item.category === 'accommodation' ? '14:00' : '09:30');
+    const initialDate = targetDate || defaultDate;
+    setPrefillDate(initialDate);
+    setPrefillCheckOutDate(addDaysIso(initialDate, 1));
+    setPrefillTime(
+      computeSmartSlotTime(plannedItems, initialDate, item.category, item.durationMinutes, item.cityId)
+    );
     if (resolvedOffers.length > 0) {
       setQuantitiesByOfferId({ [resolvedOffers[0].id]: 1 });
     } else {
       setQuantitiesByOfferId({});
     }
-  }, [item, resolvedOffers]);
+  }, [item, resolvedOffers, targetDate, defaultDate, plannedItems]);
 
   if (!item) return null;
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
@@ -229,7 +278,8 @@ export function ServiceDetailModal({
     .map(([offerId, quantity]) => ({ offerId, quantity }));
 
   const stayNights =
-    item.category === 'accommodation'
+    item.category === 'accommodation' ||
+    (item.category === 'transport' && transportScope === 'multi_day')
       ? Math.max(
           1,
           Math.round(
@@ -275,13 +325,15 @@ export function ServiceDetailModal({
     return `${rawStr} · ${off.priceUnit}`;
   };
 
-  const [restaurantBookingType, setRestaurantBookingType] = useState<'table_simple' | 'menu_fixe'>('table_simple');
-  const [fixedMenuPrice, setFixedMenuPrice] = useState<number>(15000);
-
   const buildPrefillPayload = (): ServiceBookingPrefill => ({
     date: prefillDate,
     time: prefillTime,
-    checkOutDate: item.category === 'accommodation' ? prefillCheckOutDate : undefined,
+    checkOutDate:
+      item.category === 'accommodation' ||
+      (item.category === 'transport' && transportScope === 'multi_day')
+        ? prefillCheckOutDate
+        : undefined,
+    transportScope: item.category === 'transport' ? transportScope : undefined,
     participants,
     pickupLocation: item.category === 'transport' ? pickupLocation.trim() : undefined,
     dropoffLocation: item.category === 'transport' ? dropoffLocation.trim() : undefined,
@@ -295,36 +347,37 @@ export function ServiceDetailModal({
       <div className="w-full sm:max-w-3xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl">
         {/* Top Photo Banner */}
         <div className="relative h-56 sm:h-64 bg-slate-900 overflow-hidden">
-          {photoSrc ? (
+          {photoSrc && !detailImgError ? (
             <img
               src={photoSrc}
               alt={item.title}
               referrerPolicy="no-referrer"
+              onError={() => setDetailImgError(true)}
               className="w-full h-full object-cover"
             />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#0B192C] to-slate-800 text-slate-300 p-6 text-center space-y-2">
               <Camera className="w-8 h-8 text-amber-400" />
               <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-                Photo à ajouter
+                Il n’y a pas de photo sur le site du prestataire
               </span>
               <span className="text-xs text-slate-400 max-w-md">
                 {imgMeta.sourceNote}
               </span>
             </div>
           )}
-          {isPhotoVerified ? (
+          {isPhotoVerified && !detailImgError ? (
             <div className="absolute top-3 left-3">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-500/30 backdrop-blur-xs">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Cliché officiel certifié</span>
+                <span>Photo site du prestataire</span>
               </span>
             </div>
-          ) : imgMeta.indicator === 'photo_a_ajouter' || !photoSrc ? (
+          ) : imgMeta.indicator === 'photo_a_ajouter' || !photoSrc || detailImgError ? (
             <div className="absolute top-3 left-3">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-900/80 text-amber-300 border border-amber-500/30 backdrop-blur-xs">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-900/85 text-amber-300 border border-amber-500/30 backdrop-blur-xs">
                 <Camera className="w-3.5 h-3.5 text-amber-400" />
-                <span>Photo à ajouter</span>
+                <span>Pas de photo sur le site du prestataire</span>
               </span>
             </div>
           ) : (
@@ -462,6 +515,11 @@ export function ServiceDetailModal({
               <strong className="font-mono tabular-nums text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
                 {item.priceKnown === false ? t.common.priceOnRequest : formattedPrice}
               </strong>
+              {(item.priceKnown === false || !isPartnerVerified) && (
+                <span className="block text-xs text-amber-800 dark:text-amber-300 font-medium">
+                  Tarif indicatif — montant exact confirmé après retour du prestataire
+                </span>
+              )}
               {item.priceRangeNote && (
                 <span className="block text-xs text-slate-600 dark:text-slate-400">
                   {item.priceRangeNote}
@@ -542,11 +600,21 @@ export function ServiceDetailModal({
                 <h3 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
                   Offres de ce prestataire
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {honestAvailability.circuit === 'A'
-                    ? CIRCUIT_A_HONEST_AVAILABILITY_TEXT
-                    : honestAvailability.availabilityLabel}
-                </p>
+                {isLoadingStocks && honestAvailability.circuit !== 'A' ? (
+                  <div
+                    role="status"
+                    aria-busy="true"
+                    className="mt-1 h-4 w-56 max-w-full rounded bg-slate-200 dark:bg-slate-800 animate-pulse"
+                  >
+                    <span className="sr-only">Vérification des stocks disponibles…</span>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {honestAvailability.circuit === 'A'
+                      ? CIRCUIT_A_HONEST_AVAILABILITY_TEXT
+                      : honestAvailability.availabilityLabel}
+                  </p>
+                )}
               </div>
               <span className="text-xs text-slate-500 tabular-nums">
                 {resolvedOffers.length} offre{resolvedOffers.length > 1 ? 's' : ''} documentée
@@ -559,12 +627,12 @@ export function ServiceDetailModal({
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
                 <div>
                   <label className="block text-xs text-slate-500 mb-1">Capacité min.</label>
-                  <input
-                    type="number"
-                    min={1}
+                  <NumericField
+                    min={0}
+                    allowEmptyDefault={0}
                     placeholder="Ex: 2"
-                    value={minCapacityFilter}
-                    onChange={(e) => setMinCapacityFilter(e.target.value)}
+                    value={minCapacityFilter.trim() === '' ? NaN : Number(minCapacityFilter)}
+                    onValueChange={(next) => setMinCapacityFilter(next > 0 ? String(next) : '')}
                     className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
@@ -572,12 +640,12 @@ export function ServiceDetailModal({
                   <label className="block text-xs text-slate-500 mb-1">
                     Prix max. (FCFA)
                   </label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
+                    allowEmptyDefault={0}
                     placeholder="Ex: 85000"
-                    value={maxPriceXofFilter}
-                    onChange={(e) => setMaxPriceXofFilter(e.target.value)}
+                    value={maxPriceXofFilter.trim() === '' ? NaN : Number(maxPriceXofFilter)}
+                    onValueChange={(next) => setMaxPriceXofFilter(next > 0 ? String(next) : '')}
                     className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
@@ -716,11 +784,18 @@ export function ServiceDetailModal({
 
                         {/* Honest Availability & Traceable Source per Offer (B1 & B5) */}
                         <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                          <span className="font-medium text-slate-700 dark:text-slate-300">
-                            {honestAvailability.circuit === 'A'
-                              ? CIRCUIT_A_HONEST_AVAILABILITY_TEXT
-                              : honestAvailability.availabilityLabel}
-                          </span>
+                          {isLoadingStocks && honestAvailability.circuit !== 'A' ? (
+                            <span
+                              aria-hidden="true"
+                              className="inline-block h-3.5 w-44 rounded bg-slate-200 dark:bg-slate-800 animate-pulse"
+                            />
+                          ) : (
+                            <span className="font-medium text-slate-700 dark:text-slate-300">
+                              {honestAvailability.circuit === 'A'
+                                ? CIRCUIT_A_HONEST_AVAILABILITY_TEXT
+                                : honestAvailability.availabilityLabel}
+                            </span>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span>
                             Source : {off.sourceName} ({off.consultedAt})
@@ -792,11 +867,19 @@ export function ServiceDetailModal({
                     onChange={(e) => {
                       const next = e.target.value;
                       setPrefillDate(next);
-                      if (
-                        item.category === 'accommodation' &&
-                        prefillCheckOutDate <= next
-                      ) {
-                        setPrefillCheckOutDate(addDaysIso(next, 1));
+                      if (item.category === 'accommodation') {
+                        if (prefillCheckOutDate <= next) {
+                          setPrefillCheckOutDate(addDaysIso(next, 1));
+                        }
+                      } else {
+                        setPrefillTime(
+                          computeSmartSlotTime(
+                            plannedItems,
+                            next,
+                            item.category,
+                            item.durationMinutes
+                          )
+                        );
                       }
                     }}
                     className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
@@ -820,14 +903,39 @@ export function ServiceDetailModal({
                 ) : (
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Horaire souhaité
+                      Créneau horaire
                     </label>
-                    <input
-                      type="time"
-                      value={prefillTime}
-                      onChange={(e) => setPrefillTime(e.target.value)}
-                      className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
+                    {!useCustomPrefillTime && availableSlots.length > 0 ? (
+                      <select
+                        value={
+                          availableSlots.some((s) => s.startTime === prefillTime)
+                            ? prefillTime
+                            : '__custom__'
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setUseCustomPrefillTime(true);
+                          } else {
+                            setPrefillTime(e.target.value);
+                          }
+                        }}
+                        className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        {availableSlots.map((slot) => (
+                          <option key={slot.startTime} value={slot.startTime}>
+                            {slot.label}
+                          </option>
+                        ))}
+                        <option value="__custom__">Horaire personnalisé ({prefillTime})</option>
+                      </select>
+                    ) : (
+                      <input
+                        type="time"
+                        value={prefillTime}
+                        onChange={(e) => setPrefillTime(e.target.value)}
+                        className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    )}
                   </div>
                 )}
 
@@ -835,50 +943,90 @@ export function ServiceDetailModal({
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Nombre de voyageurs
                   </label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={1}
                     max={50}
                     value={participants}
-                    onChange={(e) => setParticipants(Math.max(1, Number(e.target.value) || 1))}
+                    onValueChange={setParticipants}
                     className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
               </div>
 
               {item.category === 'transport' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Lieu de prise en charge
-                    </label>
-                    <input
-                      type="text"
-                      value={pickupLocation}
-                      onChange={(e) => setPickupLocation(e.target.value)}
-                      placeholder={
-                        item.countryCode === 'CI'
-                          ? 'Ex: Aéroport FHB Abidjan ou hôtel'
-                          : 'Ex: Aéroport international ou hôtel'
-                      }
-                      className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { id: 'single_day' as TransportScope, label: 'Trajet ponctuel' },
+                      { id: 'multi_day' as TransportScope, label: 'Location multi-jours' },
+                      { id: 'daily' as TransportScope, label: 'Forfait journée' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setTransportScope(opt.id);
+                          if (opt.id === 'multi_day' && prefillCheckOutDate <= prefillDate) {
+                            setPrefillCheckOutDate(addDaysIso(prefillDate, 1));
+                          }
+                        }}
+                        className={`min-h-[40px] px-2.5 py-1.5 rounded-lg font-semibold border transition-colors ${
+                          transportScope === opt.id
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Lieu de restitution / destination
-                    </label>
-                    <input
-                      type="text"
-                      value={dropoffLocation}
-                      onChange={(e) => setDropoffLocation(e.target.value)}
-                      placeholder={
-                        item.countryCode === 'CI'
-                          ? 'Ex: Grand-Bassam ou Plateau'
-                          : 'Ex: Centre-ville ou lieu de séjour'
-                      }
-                      className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
+                  {transportScope === 'multi_day' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Date de fin de location ({stayNights} jour{stayNights > 1 ? 's' : ''})
+                      </label>
+                      <input
+                        type="date"
+                        min={prefillDate}
+                        value={prefillCheckOutDate}
+                        onChange={(e) => setPrefillCheckOutDate(e.target.value)}
+                        className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Lieu de prise en charge
+                      </label>
+                      <input
+                        type="text"
+                        value={pickupLocation}
+                        onChange={(e) => setPickupLocation(e.target.value)}
+                        placeholder={
+                          item.countryCode === 'CI'
+                            ? 'Ex: Aéroport FHB Abidjan ou hôtel'
+                            : 'Ex: Aéroport international ou hôtel'
+                        }
+                        className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Lieu de restitution / destination
+                      </label>
+                      <input
+                        type="text"
+                        value={dropoffLocation}
+                        onChange={(e) => setDropoffLocation(e.target.value)}
+                        placeholder={
+                          item.countryCode === 'CI'
+                            ? 'Ex: Grand-Bassam ou Plateau'
+                            : 'Ex: Centre-ville ou lieu de séjour'
+                        }
+                        className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -924,13 +1072,12 @@ export function ServiceDetailModal({
                       <label className="text-slate-600 dark:text-slate-400 font-medium">
                         Prix du menu par personne :
                       </label>
-                      <input
-                        type="number"
-                        min="2000"
-                        step="500"
+                      <NumericField
+                        min={2000}
+                        step={500}
                         value={fixedMenuPrice}
-                        onChange={(e) => setFixedMenuPrice(Math.max(2000, Number(e.target.value) || 15000))}
-                        className="w-28 px-2 py-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-right font-mono font-bold"
+                        onValueChange={setFixedMenuPrice}
+                        className="w-28 min-h-[44px] px-2 py-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-right font-mono font-bold"
                       />
                       <span className="font-mono text-slate-500">FCFA</span>
                     </div>

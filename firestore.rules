@@ -64,13 +64,18 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserPublic(data) {
       return data.keys().hasAll(['uid', 'displayName', 'accountType', 'preferredLocale', 'preferredCurrency', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'accountType', 'preferredLocale', 'preferredCurrency', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'accountType', 'preferredLocale', 'preferredCurrency',
+          'referredByCode', 'referredPartnerId', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.accountType is string && data.accountType in ['traveler', 'provider']
         && data.preferredLocale is string && data.preferredLocale in ['fr', 'en']
         && isValidCurrency(data.preferredCurrency)
+        && (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 40))
+        && (!('referredPartnerId' in data) || data.referredPartnerId == '' || isValidId(data.referredPartnerId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -97,6 +102,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'consentEnabled', 'preferredStanding', 'travelPace',
           'dietaryNotes', 'favoriteInterests', 'muteNonEssentialNotifications',
+          'notifyEmail', 'notifySms', 'notifyWhatsapp',
           'phoneNumberDeclared', 'phoneVerified', 'updatedAtIso', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
@@ -107,6 +113,9 @@ service cloud.firestore {
         && data.dietaryNotes is string && data.dietaryNotes.size() <= 500
         && data.favoriteInterests is list && data.favoriteInterests.size() <= 25
         && data.muteNonEssentialNotifications is bool
+        && (!('notifyEmail' in data) || data.notifyEmail is bool)
+        && (!('notifySms' in data) || data.notifySms is bool)
+        && (!('notifyWhatsapp' in data) || data.notifyWhatsapp is bool)
         && data.phoneNumberDeclared is string && data.phoneNumberDeclared.size() <= 40
         && data.phoneVerified is bool
         && data.updatedAtIso is string && data.updatedAtIso.size() <= 40;
@@ -182,7 +191,7 @@ service cloud.firestore {
           'neighborhood', 'standing', 'activationLevel', 'pilotConventionSigned', 'cancellationPolicy',
           'customPhotoUrl', 'photoVerified', 'photoIndicator', 'photoSource', 'photoUsageRights',
           'isSacredOrCeremonial', 'sacredNotice', 'linkedDirectoryServiceId',
-          'seasonalTariffs', 'unitTariffs', 'blockedDates', 'providerResponseHours',
+          'seasonalTariffs', 'unitTariffs', 'blockedDates', 'closedWeekdays', 'openSeasons', 'openingHours', 'providerResponseHours',
           'status', 'imageKey', 'imageLicense', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.providerId)
@@ -224,6 +233,9 @@ service cloud.firestore {
         && (!('sacredNotice' in data) || (data.sacredNotice is string && data.sacredNotice.size() <= 600))
         && (!('linkedDirectoryServiceId' in data) || (data.linkedDirectoryServiceId is string && data.linkedDirectoryServiceId.size() <= 128))
         && (!('blockedDates' in data) || (data.blockedDates is list && data.blockedDates.size() <= 366))
+        && (!('closedWeekdays' in data) || (data.closedWeekdays is list && data.closedWeekdays.size() <= 7))
+        && (!('openSeasons' in data) || (data.openSeasons is list && data.openSeasons.size() <= 12))
+        && (!('openingHours' in data) || (data.openingHours is string && data.openingHours.size() <= 120))
         && (!('providerResponseHours' in data) || (data.providerResponseHours is int && data.providerResponseHours >= 1 && data.providerResponseHours <= 168))
         && data.status is string && data.status in ['draft', 'published', 'archived']
         && data.imageKey is string && data.imageKey.size() <= 100
@@ -246,7 +258,11 @@ service cloud.firestore {
           'dossierVerifiedBy', 'dossierRejectionReason', 'dossierFeeCredited',
           'termsAcceptedVersion', 'termsAcceptedAt', 'balanceDueAt', 'balanceDueDeadlineAt',
           'balanceReminderSentAt', 'manualRefundRequired', 'manualRefundReason',
-          'insuranceChecked', 'duplicatedFromFolderId', 'templateSourceFolderId', 'createdAt', 'updatedAt'
+          'insuranceChecked', 'duplicatedFromFolderId', 'templateSourceFolderId',
+          'dossierPaymentProvider', 'dossierOnlineCheckoutId', 'dossierReceiptNumber', 'dossierVerificationCode',
+          'arrivalFlightTime', 'returnFlightTime', 'isUrgent', 'urgentReason',
+          'dossierFeeDueAt', 'dossierFeeReminderSentAt', 'preArrivalReminderSentAt', 'postDepartureReviewSentAt', 'createdAtIso',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
@@ -270,6 +286,19 @@ service cloud.firestore {
           'not_required', 'not_requested', 'pending', 'declared', 'in_verification', 'validated', 'rejected', 'refund_pending', 'refunded'
         ]))
         && (!('templateSourceFolderId' in data) || (data.templateSourceFolderId is string && data.templateSourceFolderId.size() <= 128))
+        && (!('dossierPaymentProvider' in data) || (data.dossierPaymentProvider is string && data.dossierPaymentProvider.size() <= 40))
+        && (!('dossierOnlineCheckoutId' in data) || (data.dossierOnlineCheckoutId is string && data.dossierOnlineCheckoutId.size() <= 160))
+        && (!('dossierReceiptNumber' in data) || (data.dossierReceiptNumber is string && data.dossierReceiptNumber.size() <= 80))
+        && (!('dossierVerificationCode' in data) || (data.dossierVerificationCode is string && data.dossierVerificationCode.size() <= 80))
+        && (!('arrivalFlightTime' in data) || (data.arrivalFlightTime is string && data.arrivalFlightTime.size() <= 10))
+        && (!('returnFlightTime' in data) || (data.returnFlightTime is string && data.returnFlightTime.size() <= 10))
+        && (!('isUrgent' in data) || data.isUrgent is bool)
+        && (!('urgentReason' in data) || (data.urgentReason is string && data.urgentReason.size() <= 240))
+        && (!('dossierFeeDueAt' in data) || (data.dossierFeeDueAt is string && data.dossierFeeDueAt.size() <= 40))
+        && (!('dossierFeeReminderSentAt' in data) || (data.dossierFeeReminderSentAt is string && data.dossierFeeReminderSentAt.size() <= 40))
+        && (!('preArrivalReminderSentAt' in data) || (data.preArrivalReminderSentAt is string && data.preArrivalReminderSentAt.size() <= 40))
+        && (!('postDepartureReviewSentAt' in data) || (data.postDepartureReviewSentAt is string && data.postDepartureReviewSentAt.size() <= 40))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -284,8 +313,8 @@ service cloud.firestore {
           'folderId', 'ownerId', 'serviceId', 'providerId', 'serviceTitle', 'category', 'cityId',
           'date', 'startTime', 'endTime', 'durationMinutes', 'estimatedCost',
           'currency', 'stage', 'notes', 'isFreeTimeBlock',
-          'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'pickupLocation', 'dropoffLocation',
-          'createdAt', 'updatedAt'
+          'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'transportScope',
+          'pickupLocation', 'dropoffLocation', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.folderId)
         && isValidId(data.ownerId)
@@ -306,6 +335,7 @@ service cloud.firestore {
         && (!('selectedOffersJson' in data) || (data.selectedOffersJson is string && data.selectedOffersJson.size() <= 4000))
         && (!('hasPriceToVerify' in data) || data.hasPriceToVerify is bool)
         && (!('checkOutDate' in data) || (data.checkOutDate is string && data.checkOutDate.size() <= 20))
+        && (!('transportScope' in data) || (data.transportScope is string && data.transportScope in ['single_day', 'multi_day', 'daily']))
         && (!('pickupLocation' in data) || (data.pickupLocation is string && data.pickupLocation.size() <= 200))
         && (!('dropoffLocation' in data) || (data.dropoffLocation is string && data.dropoffLocation.size() <= 200))
         && data.createdAt is timestamp
@@ -453,10 +483,10 @@ service cloud.firestore {
     function matchesOfficialPublicDirectoryService(data) {
       return data.providerOwnerId == 'manual_concierge'
         && data.providerId.matches('^dir-[a-zA-Z0-9_\\-]+$')
-        && data.serviceId.matches('^(acc|site|trans|trad|well|shop|rest)-[a-zA-Z0-9_\\-]+$')
+        && data.serviceId.matches('^(ci|svc|acc|site|trans|trad|well|shop|rest)-[a-zA-Z0-9_\\-]+$')
         && data.currency == 'XOF'
         && data.pricingSnapshot.matches('.*"verifiedByServer":true.*')
-        && matchesCountrySettingFees(data, 'BJ');
+        && (matchesCountrySettingFees(data, 'CI') || matchesCountrySettingFees(data, 'BJ'));
     }
 
     function hasAuthoritativeReservationPricing(data) {
@@ -486,9 +516,12 @@ service cloud.firestore {
           'dispatchChannel', 'dispatchStatus', 'responseDeadlineAt', 'followUpCount',
           'circuitType', 'coordinationStatus', 'coordinationContactedAt', 'coordinationOutcome',
           'halfTimeReminderSentAt', 'balanceDeadlineAt', 'adminNotifyProviderTask', 'localContributionXof',
-          'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'pickupLocation', 'dropoffLocation',
+          'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'transportScope',
+          'pickupLocation', 'dropoffLocation',
           'isPartialAcceptance', 'requestedUnitsTotal', 'acceptedUnitsTotal',
           'clientTxRef', 'paymentMethodDeclared',
+          'onlinePaymentProvider', 'onlineCheckoutId', 'onlinePaymentRef', 'paymentVerifiedAtIso',
+          'availabilityStatus', 'isUrgent', 'urgentReason',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.clientId)
@@ -531,6 +564,7 @@ service cloud.firestore {
         && (!('selectedOffersJson' in data) || (data.selectedOffersJson is string && data.selectedOffersJson.size() <= 4000))
         && (!('hasPriceToVerify' in data) || data.hasPriceToVerify is bool)
         && (!('checkOutDate' in data) || (data.checkOutDate is string && data.checkOutDate.size() <= 20))
+        && (!('transportScope' in data) || (data.transportScope is string && data.transportScope in ['single_day', 'multi_day', 'daily']))
         && (!('pickupLocation' in data) || (data.pickupLocation is string && data.pickupLocation.size() <= 200))
         && (!('dropoffLocation' in data) || (data.dropoffLocation is string && data.dropoffLocation.size() <= 200))
         && (!('isPartialAcceptance' in data) || data.isPartialAcceptance is bool)
@@ -538,6 +572,13 @@ service cloud.firestore {
         && (!('acceptedUnitsTotal' in data) || (data.acceptedUnitsTotal is int && data.acceptedUnitsTotal >= 0 && data.acceptedUnitsTotal <= 100))
         && (!('clientTxRef' in data) || (data.clientTxRef is string && data.clientTxRef.size() <= 120))
         && (!('paymentMethodDeclared' in data) || (data.paymentMethodDeclared is string && data.paymentMethodDeclared.size() <= 80))
+        && (!('onlinePaymentProvider' in data) || (data.onlinePaymentProvider is string && data.onlinePaymentProvider.size() <= 40))
+        && (!('onlineCheckoutId' in data) || (data.onlineCheckoutId is string && data.onlineCheckoutId.size() <= 160))
+        && (!('onlinePaymentRef' in data) || (data.onlinePaymentRef is string && data.onlinePaymentRef.size() <= 160))
+        && (!('paymentVerifiedAtIso' in data) || (data.paymentVerifiedAtIso is string && data.paymentVerifiedAtIso.size() <= 40))
+        && (!('availabilityStatus' in data) || (data.availabilityStatus is string && data.availabilityStatus in ['confirmed', 'a_confirmer']))
+        && (!('isUrgent' in data) || data.isUrgent is bool)
+        && (!('urgentReason' in data) || (data.urgentReason is string && data.urgentReason.size() <= 240))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -551,7 +592,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'displayName', 'channelUrl', 'referralCode', 'status',
           'customCommissionRate', 'visitsCount', 'signupsCount', 'reservationsCount',
-          'confirmedCount', 'paidAmountXof', 'createdAt', 'updatedAt'
+          'confirmedCount', 'paidAmountXof', 'payoutChannel', 'payoutNumber',
+          'payoutHolderName', 'lastPayoutAtIso', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
@@ -564,6 +606,10 @@ service cloud.firestore {
         && data.reservationsCount is int && data.reservationsCount >= 0
         && data.confirmedCount is int && data.confirmedCount >= 0
         && data.paidAmountXof is number && data.paidAmountXof >= 0
+        && (!('payoutChannel' in data) || (data.payoutChannel is string && data.payoutChannel in ['wave', 'orange_money', 'mtn_money', 'bank_transfer']))
+        && (!('payoutNumber' in data) || (data.payoutNumber is string && data.payoutNumber.size() <= 60))
+        && (!('payoutHolderName' in data) || (data.payoutHolderName is string && data.payoutHolderName.size() <= 120))
+        && (!('lastPayoutAtIso' in data) || (data.lastPayoutAtIso is string && data.lastPayoutAtIso.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -579,7 +625,7 @@ service cloud.firestore {
           'partnerId', 'partnerOwnerId', 'referralCode', 'reservationId', 'clientId',
           'serviceTitle', 'reservationAmount', 'commissionRatePercent', 'commissionAmount',
           'currency', 'status', 'clientPaid', 'providerSettled', 'attributionModel',
-          'createdAt', 'updatedAt'
+          'payoutStatus', 'autoPayoutRef', 'paidAtIso', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.partnerId)
         && isValidId(data.partnerOwnerId)
@@ -598,6 +644,9 @@ service cloud.firestore {
         && data.clientPaid is bool
         && data.providerSettled is bool
         && data.attributionModel is string && data.attributionModel in ['first_touch', 'last_touch']
+        && (!('payoutStatus' in data) || (data.payoutStatus is string && data.payoutStatus in ['pending', 'auto_disbursed', 'cancelled']))
+        && (!('autoPayoutRef' in data) || (data.autoPayoutRef is string && data.autoPayoutRef.size() <= 80))
+        && (!('paidAtIso' in data) || (data.paidAtIso is string && data.paidAtIso.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -629,13 +678,123 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCommunityPost(data) {
+      return data.keys().hasAll([
+          'authorId', 'authorName', 'countryCode', 'cityId', 'siteOrPlace',
+          'title', 'content', 'photoDataUrl', 'likesCount', 'commentsCount',
+          'moderationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authorId', 'authorName', 'countryCode', 'cityId', 'siteOrPlace',
+          'title', 'content', 'photoDataUrl', 'likesCount', 'commentsCount',
+          'lastCommentId', 'moderationStatus', 'isPublicCarnet', 'sourceFolderId', 'revoked',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4
+        && isValidId(data.cityId)
+        && data.siteOrPlace is string && data.siteOrPlace.size() <= 140
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.content is string && data.content.size() >= 5 && data.content.size() <= 2000
+        && data.photoDataUrl is string && data.photoDataUrl.size() <= 280000
+        && (
+          data.photoDataUrl == ''
+          || data.photoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[a-zA-Z0-9+/=]+$')
+          || data.photoDataUrl.matches('^https://.*')
+        )
+        && data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000
+        && data.commentsCount is int && data.commentsCount >= 0 && data.commentsCount <= 1000000
+        && (!('lastCommentId' in data) || isValidId(data.lastCommentId))
+        && data.moderationStatus is string && data.moderationStatus in ['pending', 'approved', 'rejected']
+        && (!('isPublicCarnet' in data) || data.isPublicCarnet is bool)
+        && (!('sourceFolderId' in data) || data.sourceFolderId == '' || isValidId(data.sourceFolderId))
+        && (!('revoked' in data) || data.revoked is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityComment(data) {
+      return data.keys().hasAll([
+          'postId', 'authorId', 'authorName', 'text', 'moderationStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'postId', 'authorId', 'authorName', 'text', 'moderationStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.postId)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 800
+        && data.moderationStatus is string && data.moderationStatus in ['approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialArchive(data) {
+      return data.keys().hasAll([
+          'reservationOrFolderRef', 'transactionRef', 'amount', 'currency',
+          'recordedDate', 'recordKind', 'retentionPolicyLabel', 'anonymizedAtIso', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reservationOrFolderRef', 'transactionRef', 'amount', 'currency',
+          'recordedDate', 'recordKind', 'retentionPolicyLabel', 'anonymizedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.reservationOrFolderRef)
+        && data.transactionRef is string && data.transactionRef.size() >= 3 && data.transactionRef.size() <= 100
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && isValidCurrency(data.currency)
+        && data.recordedDate is string && data.recordedDate.size() >= 8 && data.recordedDate.size() <= 30
+        && data.recordKind in ['dossier_fee', 'reservation_payment']
+        && data.retentionPolicyLabel is string && data.retentionPolicyLabel.size() >= 1 && data.retentionPolicyLabel.size() <= 200
+        && data.anonymizedAtIso is string && data.anonymizedAtIso.size() <= 40
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationDispatch(data) {
+      return data.keys().hasAll([
+          'recipientId', 'channel', 'status', 'title', 'summary', 'createdAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'recipientId', 'reservationId', 'folderId', 'channel', 'status',
+          'title', 'summary', 'errorDetail', 'createdAtIso', 'createdAt'
+        ])
+        && isValidId(data.recipientId)
+        && (!('reservationId' in data) || (data.reservationId is string && data.reservationId.size() <= 128))
+        && (!('folderId' in data) || (data.folderId is string && data.folderId.size() <= 128))
+        && data.channel in ['in_app', 'email', 'sms', 'whatsapp']
+        && data.status in ['created', 'sent', 'failed', 'channel_unconfigured']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 550
+        && (!('errorDetail' in data) || (data.errorDetail is string && data.errorDetail.size() <= 400))
+        && data.createdAtIso is string && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCountryWaitlistEntry(data) {
+      return data.keys().hasAll([
+          'id', 'countryCode', 'countryName', 'contact', 'note', 'locale', 'createdAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'countryCode', 'countryName', 'contact', 'note', 'locale', 'createdAtIso', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.countryCode is string && data.countryCode.size() <= 6
+        && data.countryName is string && data.countryName.size() >= 2 && data.countryName.size() <= 100
+        && data.contact is string && data.contact.size() >= 6 && data.contact.size() <= 140
+        && data.note is string && data.note.size() <= 300
+        && data.locale in ['fr', 'en']
+        && data.createdAtIso is string && data.createdAtIso.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
     function isValidSystemSetting(data) {
       return data.keys().hasAll(['countryCode', 'commissionPercent', 'serviceFeeFlat', 'taxPercent', 'currency', 'updatedBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'countryCode', 'commissionPercent', 'serviceFeeFlat', 'taxPercent', 'currency',
           'partnerCommissionPercent', 'attributionWindowDays', 'attributionModel',
           'partnerMarginPercent', 'directoryMarginPercent', 'dossierFeeXof', 'dossierFeeAmount',
-          'dossierVerificationHours', 'providerResponseHours', 'balancePaymentHours',
+          'dossierVerificationHours', 'dossierFeeDeadlineHours', 'minAdvanceHours', 'providerResponseHours', 'balancePaymentHours',
           'maxPendingPaymentFolders', 'abandonmentRiskThreshold', 'alternativeBudgetTolerancePercent',
           'maxVisitsCityChangeDay', 'maxVisitsSameCityDay', 'freeTimeBlocksPerDay',
           'includeDossierFeeInAffiliateBase', 'localContributionPercent', 'localContributionLabel',
@@ -663,6 +822,8 @@ service cloud.firestore {
         && (!('waveNumber' in data) || (data.waveNumber is string && data.waveNumber.size() <= 80))
         && (!('orangeMoneyNumber' in data) || (data.orangeMoneyNumber is string && data.orangeMoneyNumber.size() <= 80))
         && (!('mtnMoneyNumber' in data) || (data.mtnMoneyNumber is string && data.mtnMoneyNumber.size() <= 80))
+        && (!('minAdvanceHours' in data) || (data.minAdvanceHours is number && data.minAdvanceHours >= 0 && data.minAdvanceHours <= 720))
+        && (!('dossierFeeDeadlineHours' in data) || (data.dossierFeeDeadlineHours is number && data.dossierFeeDeadlineHours >= 1 && data.dossierFeeDeadlineHours <= 336))
         && isValidId(data.updatedBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -783,7 +944,7 @@ service cloud.firestore {
         ])
         && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 160
         && data.category is string && data.category in ['accommodation', 'transport']
-        && data.cityId is string && data.cityId in ['cotonou', 'ouidah', 'abomey', 'grand-popo', 'natitingou']
+        && data.cityId is string && data.cityId in ['abidjan', 'grand-bassam', 'assinie', 'yamoussoukro', 'san-pedro', 'cotonou', 'ouidah', 'abomey', 'grand-popo', 'natitingou']
         && data.coveredZones is string && data.coveredZones.size() <= 240
         && data.businessAddress is string && data.businessAddress.size() <= 240
         && data.businessPhone is string && data.businessPhone.size() <= 60
@@ -842,7 +1003,7 @@ service cloud.firestore {
         && isValidId(data.providerId)
         && isValidId(data.providerOwnerId)
         && data.category is string && data.category in ['accommodation', 'transport']
-        && data.cityId is string && data.cityId in ['cotonou', 'ouidah', 'abomey', 'grand-popo', 'natitingou']
+        && data.cityId is string && data.cityId in ['abidjan', 'grand-bassam', 'assinie', 'yamoussoukro', 'san-pedro', 'cotonou', 'ouidah', 'abomey', 'grand-popo', 'natitingou']
         && data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 80
         && data.unitLabel is string && data.unitLabel.size() >= 2 && data.unitLabel.size() <= 160
         && data.capacity is int && data.capacity >= 1 && data.capacity <= 100
@@ -882,6 +1043,8 @@ service cloud.firestore {
         && isValidId(userId)
         && request.auth.uid == userId
         && isValidUserPublic(incoming())
+        && !('referredByCode' in incoming())
+        && !('referredPartnerId' in incoming())
         && (incoming().accountType == 'traveler' || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -896,6 +1059,15 @@ service cloud.firestore {
           (request.auth.uid == userId
             && incoming().accountType == existing().accountType
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLocale', 'preferredCurrency', 'updatedAt']))
+          || (request.auth.uid == userId
+            && incoming().accountType == existing().accountType
+            && (!('referredByCode' in existing()) || existing().referredByCode == '')
+            && 'referredByCode' in incoming()
+            && incoming().referredByCode.size() >= 3
+            && 'referredPartnerId' in incoming()
+            && isValidId(incoming().referredPartnerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['referredByCode', 'referredPartnerId', 'updatedAt'])
+            && exists(/databases/$(database)/documents/partners/$(incoming().referredPartnerId)))
           || isAdmin()
         );
 
@@ -1090,7 +1262,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'category', 'cityId', 'address', 'description', 'priceAmount', 'priceKnown',
               'currency', 'durationMinutes', 'capacity', 'neighborhood', 'standing',
-              'cancellationPolicy', 'blockedDates', 'seasonalTariffs', 'unitTariffs',
+              'cancellationPolicy', 'blockedDates', 'closedWeekdays', 'openSeasons', 'openingHours', 'seasonalTariffs', 'unitTariffs',
               'customPhotoUrl', 'photoVerified', 'photoIndicator', 'photoSource', 'photoUsageRights',
               'providerResponseHours', 'dataOrigin', 'verificationStatus', 'status', 'imageKey', 'imageLicense', 'updatedAt'
             ]))
@@ -1135,6 +1307,7 @@ service cloud.firestore {
               'travelersCount', 'totalBudget', 'dailyBudget', 'currency',
               'preferencesNotes', 'status', 'dossierFeeStatus', 'dossierFeeAmountXof',
               'dossierTxRef', 'dossierPayerName', 'dossierPayerPhone', 'dossierDeclaredAt',
+              'arrivalFlightTime', 'returnFlightTime',
               'termsAcceptedVersion', 'termsAcceptedAt', 'insuranceChecked', 'updatedAt'
             ]))
           || isAdmin()
@@ -1175,8 +1348,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'serviceTitle', 'providerId', 'category', 'cityId', 'date', 'startTime', 'endTime',
                 'durationMinutes', 'estimatedCost', 'stage', 'notes', 'isFreeTimeBlock',
-                'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'pickupLocation', 'dropoffLocation',
-                'updatedAt'
+                'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'transportScope',
+                'pickupLocation', 'dropoffLocation', 'updatedAt'
               ]))
             || isAdmin()
           );
@@ -1340,12 +1513,18 @@ service cloud.firestore {
         && incoming().providerId == existing().providerId
         && incoming().folderId == existing().folderId
         && incoming().serviceId == existing().serviceId
-        && incoming().providerPrice == existing().providerPrice
-        && incoming().amaroFee == existing().amaroFee
-        && incoming().taxAmount == existing().taxAmount
-        && incoming().totalAmount == existing().totalAmount
-        && incoming().currency == existing().currency
-        && incoming().pricingSnapshot == existing().pricingSnapshot
+        && (
+          isAdmin()
+          || (existing().hasPriceToVerify == true && existing().providerOwnerId == request.auth.uid)
+          || (
+            incoming().providerPrice == existing().providerPrice
+            && incoming().amaroFee == existing().amaroFee
+            && incoming().taxAmount == existing().taxAmount
+            && incoming().totalAmount == existing().totalAmount
+            && incoming().currency == existing().currency
+            && incoming().pricingSnapshot == existing().pricingSnapshot
+          )
+        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (!(existing().status in ['cancelled', 'refunded']) || isAdmin())
@@ -1354,7 +1533,17 @@ service cloud.firestore {
             && existing().status == 'pending_provider'
             && incoming().status in ['accepted', 'rejected', 'alternative_proposed']
             && incoming().paymentStatus == existing().paymentStatus
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'alternativeProposal', 'scheduledDate', 'scheduledTime', 'dispatchStatus', 'updatedAt']))
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'alternativeProposal', 'scheduledDate', 'scheduledTime', 'dispatchStatus', 'updatedAt'])
+              || (
+                existing().hasPriceToVerify == true
+                && incoming().hasPriceToVerify == false
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'alternativeProposal', 'scheduledDate', 'scheduledTime', 'dispatchStatus',
+                  'providerPrice', 'amaroFee', 'taxAmount', 'totalAmount', 'pricingSnapshot', 'hasPriceToVerify', 'updatedAt'
+                ])
+              )
+            ))
           || (existing().clientId == request.auth.uid
             && incoming().status in ['awaiting_payment', 'cancelled']
             && incoming().paymentStatus == existing().paymentStatus
@@ -1413,7 +1602,7 @@ service cloud.firestore {
             && incoming().reservationsCount == existing().reservationsCount
             && incoming().confirmedCount == existing().confirmedCount
             && incoming().paidAmountXof == existing().paidAmountXof
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'channelUrl', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'channelUrl', 'payoutChannel', 'payoutNumber', 'payoutHolderName', 'updatedAt']))
           || isAdmin()
         );
 
@@ -1431,13 +1620,22 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(referralId)
         && isValidPartnerReferral(incoming())
-        && incoming().clientId == request.auth.uid
-        && incoming().partnerOwnerId != request.auth.uid
-        && incoming().status == 'pending'
-        && incoming().clientPaid == false
-        && incoming().providerSettled == false
+        && incoming().partnerOwnerId != incoming().clientId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().status in ['pending', 'payable', 'paid']
+            && (!(incoming().status in ['payable', 'paid']) || (incoming().clientPaid == true && incoming().providerSettled == true))
+          )
+          || (
+            incoming().clientId == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().clientPaid == false
+            && incoming().providerSettled == false
+          )
+        );
 
       allow update: if isAdmin()
         && isValidId(referralId)
@@ -1483,12 +1681,30 @@ service cloud.firestore {
     }
 
     match /notification_dispatches/{dispatchId} {
-      allow get: if isAdmin() && isValidId(dispatchId);
-      allow list: if isBootstrappedAdmin();
+      allow get: if isSignedIn() && isValidId(dispatchId) && (existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isBootstrappedAdmin());
       allow create: if isVerifiedUser()
         && isValidId(dispatchId)
-        && incoming().channel in ['in_app', 'email', 'sms', 'whatsapp']
-        && incoming().status in ['created', 'sent', 'failed', 'channel_unconfigured'];
+        && isValidNotificationDispatch(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            'folderId' in incoming()
+            && isValidId(incoming().folderId)
+            && exists(/databases/$(database)/documents/journey_folders/$(incoming().folderId))
+            && get(/databases/$(database)/documents/journey_folders/$(incoming().folderId)).data.ownerId == request.auth.uid
+          )
+          || (
+            'reservationId' in incoming()
+            && isValidId(incoming().reservationId)
+            && exists(/databases/$(database)/documents/reservations/$(incoming().reservationId))
+            && (
+              get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.clientId == request.auth.uid
+              || get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.providerOwnerId == request.auth.uid
+            )
+          )
+        );
       allow update, delete: if isAdmin() && isValidId(dispatchId);
     }
 
@@ -1854,9 +2070,21 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && isValidId(archiveId)
-        && incoming().recordKind in ['dossier_fee', 'reservation_payment']
-        && incoming().transactionRef is string && incoming().transactionRef.size() >= 3 && incoming().transactionRef.size() <= 100
-        && incoming().amount is number && incoming().amount >= 0;
+        && isValidFinancialArchive(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().recordKind == 'dossier_fee'
+            && exists(/databases/$(database)/documents/journey_folders/$(incoming().reservationOrFolderRef))
+            && get(/databases/$(database)/documents/journey_folders/$(incoming().reservationOrFolderRef)).data.ownerId == request.auth.uid
+          )
+          || (
+            incoming().recordKind == 'reservation_payment'
+            && exists(/databases/$(database)/documents/reservations/$(incoming().reservationOrFolderRef))
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservationOrFolderRef)).data.clientId == request.auth.uid
+          )
+        );
 
       allow update, delete: if isAdmin() && isValidId(archiveId);
     }
@@ -1901,6 +2129,170 @@ service cloud.firestore {
       allow get: if isAdmin() && isValidId(censusId);
       allow list: if isBootstrappedAdmin();
       allow create, update, delete: if isAdmin() && isValidId(censusId);
+    }
+
+    // --- 23. Côte d'Ivoire Accueil Social Feed (Publications, Photos, Likes & Comments) ---
+    match /community_posts/{postId} {
+      allow get: if isValidId(postId)
+        && (existing().moderationStatus == 'approved' || (isSignedIn() && (existing().authorId == request.auth.uid || isAdmin())));
+      allow list: if existing().moderationStatus == 'approved'
+        || (isSignedIn() && existing().authorId == request.auth.uid)
+        || isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(postId)
+        && isValidCommunityPost(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().commentsCount == 0
+        && (
+          ((!('isPublicCarnet' in incoming()) || incoming().isPublicCarnet == false) && incoming().moderationStatus == 'approved')
+          || ('isPublicCarnet' in incoming() && incoming().isPublicCarnet == true && incoming().moderationStatus == 'pending' && (!('revoked' in incoming()) || incoming().revoked == false))
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(postId)
+        && isValidCommunityPost(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cityId', 'siteOrPlace', 'title', 'content', 'photoDataUrl', 'updatedAt'])
+          )
+          || (
+            existing().authorId == request.auth.uid
+            && incoming().moderationStatus == 'rejected'
+            && incoming().revoked == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['moderationStatus', 'revoked', 'updatedAt'])
+          )
+          || (
+            existing().moderationStatus == 'approved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (
+              (
+                incoming().likesCount == existing().likesCount + 1
+                && !exists(/databases/$(database)/documents/community_posts/$(postId)/likes/$(request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/community_posts/$(postId)/likes/$(request.auth.uid))
+              )
+              || (
+                existing().likesCount > 0
+                && incoming().likesCount == existing().likesCount - 1
+                && exists(/databases/$(database)/documents/community_posts/$(postId)/likes/$(request.auth.uid))
+                && !existsAfter(/databases/$(database)/documents/community_posts/$(postId)/likes/$(request.auth.uid))
+              )
+            )
+          )
+          || (
+            existing().moderationStatus == 'approved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'lastCommentId', 'updatedAt'])
+            && incoming().commentsCount == existing().commentsCount + 1
+            && 'lastCommentId' in incoming()
+            && isValidId(incoming().lastCommentId)
+            && !exists(/databases/$(database)/documents/community_posts/$(postId)/comments/$(incoming().lastCommentId))
+            && existsAfter(/databases/$(database)/documents/community_posts/$(postId)/comments/$(incoming().lastCommentId))
+            && getAfter(/databases/$(database)/documents/community_posts/$(postId)/comments/$(incoming().lastCommentId)).data.postId == postId
+            && getAfter(/databases/$(database)/documents/community_posts/$(postId)/comments/$(incoming().lastCommentId)).data.authorId == request.auth.uid
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(postId) && (existing().authorId == request.auth.uid || isAdmin());
+
+      match /likes/{userId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && incoming().keys().hasAll(['postId', 'userId', 'createdAt'])
+          && incoming().keys().hasOnly(['postId', 'userId', 'createdAt'])
+          && incoming().postId == postId
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/community_posts/$(postId));
+
+        allow delete: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && existing().userId == request.auth.uid;
+      }
+
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId)
+          && (existing().moderationStatus == 'approved' || (isSignedIn() && (existing().authorId == request.auth.uid || isAdmin())));
+        allow list: if existing().moderationStatus == 'approved'
+          || (isSignedIn() && existing().authorId == request.auth.uid)
+          || isBootstrappedAdmin();
+
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(commentId)
+          && isValidCommunityComment(incoming())
+          && incoming().postId == postId
+          && incoming().authorId == request.auth.uid
+          && incoming().moderationStatus == 'approved'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/community_posts/$(postId))
+          && get(/databases/$(database)/documents/community_posts/$(postId)).data.moderationStatus == 'approved';
+
+        allow update: if isAdmin()
+          && isValidId(postId)
+          && isValidId(commentId)
+          && isValidCommunityComment(incoming())
+          && incoming().postId == existing().postId
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser() && isValidId(postId) && isValidId(commentId) && (existing().authorId == request.auth.uid || isAdmin());
+      }
+
+      match /reports/{userId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isBootstrappedAdmin();
+
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && incoming().keys().hasAll(['postId', 'reporterId', 'reason', 'createdAt'])
+          && incoming().keys().hasOnly(['postId', 'reporterId', 'reason', 'createdAt'])
+          && incoming().postId == postId
+          && incoming().reporterId == request.auth.uid
+          && incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 400
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/community_posts/$(postId));
+
+        allow update, delete: if isAdmin() && isValidId(postId) && isValidId(userId);
+      }
+    }
+
+    // --- 24. Persisted Country Waitlist ("Autres pays : bientôt") ---
+    match /country_waitlist/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isValidId(entryId)
+        && isValidCountryWaitlistEntry(incoming())
+        && incoming().id == entryId
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // --- 25. Automated Payment Sessions (Server/Webhook Write-Only, Zero Client Forgery) ---
+    match /payment_sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (existing().clientId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().clientId == request.auth.uid || isBootstrappedAdmin());
+      allow create, update, delete: if false;
     }
   }
 }

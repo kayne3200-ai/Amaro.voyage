@@ -28,7 +28,7 @@ import type {
   ReservationDoc,
   ServiceCategory,
 } from '../../types/amaro';
-import { COUNTRIES_REGISTRY } from '../../data/amaroRegistry';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import { authorizedFetch } from '../../lib/apiClient';
 import {
   OFFER_PRICE_STATE_LABELS,
@@ -40,8 +40,9 @@ import {
   IDENTITY_STATUS_META,
   IdentityVerificationModal,
 } from './IdentityVerificationModal';
+import { NumericField } from './NumericField';
 
-const ALL_CITIES = COUNTRIES_REGISTRY.flatMap((c) => c.cities);
+
 const CATEGORY_LIST: ServiceCategory[] = [
   'accommodation',
   'restaurant',
@@ -168,13 +169,21 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
   onProviderRespondReservation,
   selectedCountryCode = 'CI',
 }) => {
+  const countriesRegistry = useCountriesRegistry(
+    selectedCountryCode,
+    Boolean(myProvider?.countryCode && myProvider.countryCode !== 'CI')
+  );
+  const allCities = React.useMemo(
+    () => countriesRegistry.flatMap((c) => c.cities),
+    [countriesRegistry]
+  );
   const currentCountry = React.useMemo(() => {
     return (
-      COUNTRIES_REGISTRY.find((c) => c.code === selectedCountryCode) ||
-      COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-      COUNTRIES_REGISTRY[0]
+      countriesRegistry.find((c) => c.code === selectedCountryCode) ||
+      countriesRegistry.find((c) => c.code === 'CI') ||
+      countriesRegistry[0]
     );
-  }, [selectedCountryCode]);
+  }, [countriesRegistry, selectedCountryCode]);
 
   const [showApplicationForm, setShowApplicationForm] = useState(false);
   const [businessName, setBusinessName] = useState('');
@@ -583,12 +592,12 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       onChange={(e) => {
                         const nextCity = e.target.value;
                         setCityId(nextCity);
-                        const found = ALL_CITIES.find((c) => c.id === nextCity);
+                        const found = allCities.find((c) => c.id === nextCity);
                         if (found) setPublicZone(found.name);
                       }}
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     >
-                      {COUNTRIES_REGISTRY.filter((c) => c.cities.length > 0).map((c) => (
+                      {countriesRegistry.filter((c) => c.cities.length > 0).map((c) => (
                         <optgroup key={c.code} label={`${c.nameFr} (${c.code})`}>
                           {c.cities.map((ct) => (
                             <option key={ct.id} value={ct.id}>
@@ -1088,19 +1097,15 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                             <label htmlFor={`partial-${res.id}`} className="text-slate-600 dark:text-slate-300">
                               Dispo partielle :
                             </label>
-                            <input
+                            <NumericField
                               id={`partial-${res.id}`}
-                              type="number"
                               min={1}
                               max={requestedUnits - 1}
                               value={partialDraft}
-                              onChange={(e) =>
+                              onValueChange={(next) =>
                                 setPartialUnitsByRes((prev) => ({
                                   ...prev,
-                                  [res.id]: Math.max(
-                                    1,
-                                    Math.min(requestedUnits - 1, Number(e.target.value) || 1)
-                                  ),
+                                  [res.id]: Math.max(1, Math.min(requestedUnits - 1, next)),
                                 }))
                               }
                               className="w-14 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-xs"
@@ -1386,7 +1391,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                   onChange={(e) => setSrvCity(e.target.value)}
                   className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  {COUNTRIES_REGISTRY.filter((c) => c.cities.length > 0).map((c) => (
+                  {countriesRegistry.filter((c) => c.cities.length > 0).map((c) => (
                     <optgroup key={c.code} label={`${c.nameFr} (${c.code})`}>
                       {c.cities.map((ct) => (
                         <option key={ct.id} value={ct.id}>
@@ -1404,22 +1409,20 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                   placeholder="Adresse / Quartier *"
                   className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
-                <input
-                  type="number"
+                <NumericField
                   min={0}
                   required
                   value={srvPrice}
-                  onChange={(e) => setSrvPrice(Number(e.target.value))}
+                  onValueChange={setSrvPrice}
                   placeholder="Prix en FCFA *"
                   className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
-                <input
-                  type="number"
+                <NumericField
                   min={1}
                   max={100}
                   required
                   value={srvCapacity}
-                  onChange={(e) => setSrvCapacity(Number(e.target.value))}
+                  onValueChange={setSrvCapacity}
                   placeholder="Capacité max *"
                   className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
@@ -1703,12 +1706,11 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       <option value="price_on_request">Tarif sur demande</option>
                     </select>
                     <div className="flex gap-2">
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
                         disabled={offerPriceState === 'price_on_request'}
                         value={offerPriceState === 'price_on_request' ? 0 : offerPriceAmount}
-                        onChange={(e) => setOfferPriceAmount(Number(e.target.value))}
+                        onValueChange={setOfferPriceAmount}
                         placeholder="Montant"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
                       />
@@ -1729,12 +1731,11 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       placeholder="Unité (par nuit, par jour, par personne)"
                       className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    <input
-                      type="number"
+                    <NumericField
                       min={1}
                       max={100}
                       value={offerCapacity}
-                      onChange={(e) => setOfferCapacity(Number(e.target.value))}
+                      onValueChange={setOfferCapacity}
                       placeholder="Capacité max / places *"
                       className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
                     />
@@ -1898,13 +1899,13 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                     onChange={(e) => {
                       const nextCode = e.target.value;
                       setEditCountryCode(nextCode);
-                      const targetC = COUNTRIES_REGISTRY.find((c) => c.code === nextCode);
+                      const targetC = countriesRegistry.find((c) => c.code === nextCode);
                       const defaultCity = targetC?.cities[0]?.id || '';
                       setEditCityId(defaultCity);
                     }}
                     className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
                   >
-                    {COUNTRIES_REGISTRY.map((c) => (
+                    {countriesRegistry.map((c) => (
                       <option key={c.code} value={c.code}>
                         {c.nameFr} ({c.code})
                       </option>
@@ -1915,7 +1916,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                     onChange={(e) => setEditCityId(e.target.value)}
                     className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
                   >
-                    {(COUNTRIES_REGISTRY.find((c) => c.code === editCountryCode)?.cities || []).map((c) => (
+                    {(countriesRegistry.find((c) => c.code === editCountryCode)?.cities || []).map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
                       </option>

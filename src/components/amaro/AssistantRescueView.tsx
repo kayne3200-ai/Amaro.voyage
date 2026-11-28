@@ -15,10 +15,13 @@ import {
 } from 'lucide-react';
 import {
   PENDING_ASSISTANT_DRAFT_KEY,
+  type AssistantBudgetPack,
+  type AssistantBudgetPacksResponse,
   type AssistantChatHistoryItem,
   type AssistantDraftItinerary,
   type AssistantQuickAction,
   type AssistantSuggestionItem,
+  type CurrencyCode,
   type EmergencyNumberEntry,
   type JourneyFolderDoc,
   type JourneyItemDoc,
@@ -26,12 +29,15 @@ import {
   type ServiceCategory,
 } from '../../types/amaro';
 export { PENDING_ASSISTANT_DRAFT_KEY };
-import { COUNTRIES_REGISTRY } from '../../data/amaroRegistry';
+export const PENDING_ASSISTANT_PACK_KEY = 'amaro_pending_assistant_pack_v1';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import {
+  cleanClientSettingValue,
   DEFAULT_EMERGENCY_NUMBERS_BJ,
   OWNER_PLACEHOLDER,
 } from '../../data/amaroGovernanceDefaults';
 import { authorizedFetch } from '../../lib/apiClient';
+import { NumericField } from './NumericField';
 
 interface AssistantRescueViewProps {
   mode: 'assistant' | 'rescue';
@@ -49,6 +55,11 @@ interface AssistantRescueViewProps {
   onRequireSignIn?: () => void;
   onApplyAssistantDraft?: (draft: AssistantDraftItinerary) => Promise<void>;
   selectedCountryCode?: string;
+  onPackBooked?: (result: {
+    folderId: string;
+    reservationsCount: number;
+    packTitle: string;
+  }) => void;
 }
 
 interface ChatTurn {
@@ -100,14 +111,16 @@ export function AssistantRescueView({
   onRequireSignIn,
   onApplyAssistantDraft,
   selectedCountryCode = 'CI',
+  onPackBooked,
 }: AssistantRescueViewProps) {
+  const countriesRegistry = useCountriesRegistry(selectedCountryCode);
   const activeCountry = React.useMemo(() => {
     return (
-      COUNTRIES_REGISTRY.find((c) => c.code === selectedCountryCode) ||
-      COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-      COUNTRIES_REGISTRY[0]
+      countriesRegistry.find((c) => c.code === selectedCountryCode) ||
+      countriesRegistry.find((c) => c.code === 'CI') ||
+      countriesRegistry[0]
     );
-  }, [selectedCountryCode]);
+  }, [countriesRegistry, selectedCountryCode]);
 
   const chatStorageKey = `${SESSION_CHAT_KEY_PREFIX}_${activeCountry.code}`;
 
@@ -118,6 +131,26 @@ export function AssistantRescueView({
   const [activeDraftState, setActiveDraftState] = useState<AssistantDraftItinerary | null>(
     sessionDraft || null
   );
+
+  // 3-Pack Budget Generator (Arrivée -> Départ)
+  const [packBudgetInput, setPackBudgetInput] = useState<string>('450000');
+  const [packCurrency, setPackCurrency] = useState<CurrencyCode>(() =>
+    activeCountry.currency === 'EUR' || activeCountry.currency === 'USD'
+      ? activeCountry.currency
+      : 'XOF'
+  );
+  const [packDaysCount, setPackDaysCount] = useState<number>(4);
+  const [packTravelersCount, setPackTravelersCount] = useState<number>(2);
+  const [packStartDate, setPackStartDate] = useState<string>(() =>
+    new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10)
+  );
+  const [packArrivalCityId, setPackArrivalCityId] = useState<string>(
+    () => activeCountry.cities[0]?.id || 'abidjan'
+  );
+  const [packsLoading, setPacksLoading] = useState<boolean>(false);
+  const [packsError, setPacksError] = useState<string | null>(null);
+  const [packsResult, setPacksResult] = useState<AssistantBudgetPacksResponse | null>(null);
+  const [bookingPackTier, setBookingPackTier] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatTurn[]>(() => {
     try {
@@ -170,8 +203,100 @@ export function AssistantRescueView({
     if (!validCityIds.has(incidentCity) && activeCountry.cities.length > 0) {
       setIncidentCity(activeCountry.cities[0].id);
     }
+    if (!validCityIds.has(packArrivalCityId) && activeCountry.cities.length > 0) {
+      setPackArrivalCityId(activeCountry.cities[0].id);
+    }
     setIncidentResult(null);
-  }, [activeCountry.code, activeCountry.cities, incidentCity]);
+    setPacksResult(null);
+  }, [activeCountry.code, activeCountry.cities, incidentCity, packArrivalCityId]);
+
+  const handleGenerateThreePacks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericBudget = Number(packBudgetInput);
+    if (!Number.isFinite(numericBudget) || numericBudget <= 0) {
+      setPacksError('Indiquez un budget valide supérieur à 0.');
+      return;
+    }
+    setPacksError(null);
+    setPacksLoading(true);
+    try {
+      const res = await authorizedFetch('/api/amaro/assistant/generate-packs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          countryCode: activeCountry.code,
+          budgetInput: numericBudget,
+          currency: packCurrency,
+          daysCount: packDaysCount,
+          travelersCount: packTravelersCount,
+          startDateIso: packStartDate,
+          arrivalCityId: packArrivalCityId,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setPacksError(body.error || 'Impossible de générer vos 3 packs pour le moment.');
+        return;
+      }
+      setPacksResult(body as AssistantBudgetPacksResponse);
+    } catch {
+      setPacksError('Erreur réseau lors de la génération des 3 packs.');
+    } finally {
+      setPacksLoading(false);
+    }
+  };
+
+  const handleBookChosenPack = async (pack: AssistantBudgetPack) => {
+    const payload = {
+      countryCode: activeCountry.code,
+      tier: pack.tier,
+      budgetInput: Number(packBudgetInput),
+      currency: packCurrency,
+      daysCount: packDaysCount,
+      travelersCount: packTravelersCount,
+      startDateIso: packStartDate,
+      arrivalCityId: packArrivalCityId,
+    };
+
+    if (!isSignedIn) {
+      try {
+        sessionStorage.setItem(PENDING_ASSISTANT_PACK_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore storage error
+      }
+      onRequireSignIn?.();
+      return;
+    }
+
+    setPacksError(null);
+    setBookingPackTier(pack.tier);
+    try {
+      const res = await authorizedFetch('/api/amaro/assistant/book-pack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setPacksError(body.error || 'Impossible de créer les réservations pour ce pack.');
+        return;
+      }
+      try {
+        sessionStorage.removeItem(PENDING_ASSISTANT_PACK_KEY);
+      } catch {
+        // ignore
+      }
+      onPackBooked?.({
+        folderId: String(body.folderId),
+        reservationsCount: Number(body.reservationsCount || 0),
+        packTitle: pack.tierLabel,
+      });
+    } catch {
+      setPacksError('Erreur réseau lors de la création des réservations du pack.');
+    } finally {
+      setBookingPackTier(null);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -197,7 +322,9 @@ export function AssistantRescueView({
     } catch {
       // ignore storage issues
     }
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (messages.length > 1) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
   }, [messages, chatStorageKey]);
 
   const rescueCountry = activeCountry;
@@ -858,8 +985,231 @@ export function AssistantRescueView({
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Nouveau dialogue</span>
           </button>
+
+          {hasRealWhatsapp && (
+            <a
+              href={whatsappPrefilledHref}
+              target="_blank"
+              rel="noreferrer"
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-xl"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Contacter AMARO (WhatsApp)</span>
+            </a>
+          )}
         </div>
       </div>
+
+      {/* =====================================================================
+          GÉNÉRATEUR AUTOMATIQUE 3 PACKS BUDGET (ARRIVÉE → DÉPART)
+         ===================================================================== */}
+      <section className="my-4 p-5 bg-white dark:bg-slate-900 border-2 border-teal-700/30 dark:border-teal-700/50 rounded-2xl space-y-4">
+        <div className="space-y-1">
+          <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+            Planification automatique de l’arrivée au départ
+          </span>
+          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+            Obtenez 3 packs complets selon votre budget, vos jours et vos voyageurs
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            AMARO compose 3 séjours complets (accueil aéroport, hébergement, visites, repas, transport retour) à partir des établissements publiés. Choisissez le pack qui vous convient : toutes les réservations sont créées automatiquement pour validation et paiement.
+          </p>
+        </div>
+
+        <form onSubmit={(e) => void handleGenerateThreePacks(e)} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
+          <div className="lg:col-span-2">
+            <label className="block text-xs font-semibold mb-1">
+              Budget total souhaité
+            </label>
+            <div className="flex items-center gap-1.5">
+              <NumericField
+                min={10}
+                required
+                value={Number(packBudgetInput) || 0}
+                onValueChange={(v) => setPackBudgetInput(String(v))}
+                className="flex-1 min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              />
+              <select
+                value={packCurrency}
+                onChange={(e) => setPackCurrency(e.target.value as CurrencyCode)}
+                className="min-h-[42px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              >
+                <option value="XOF">FCFA</option>
+                <option value="EUR">EUR</option>
+                <option value="USD">USD</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Jours</label>
+            <NumericField
+              min={2}
+              max={14}
+              required
+              value={packDaysCount}
+              onValueChange={(v) => setPackDaysCount(v)}
+              className="w-full min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Voyageurs</label>
+            <NumericField
+              min={1}
+              max={12}
+              required
+              value={packTravelersCount}
+              onValueChange={(v) => setPackTravelersCount(v)}
+              className="w-full min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Arrivée</label>
+            <input
+              type="date"
+              required
+              value={packStartDate}
+              onChange={(e) => setPackStartDate(e.target.value)}
+              className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold mb-1">Ville d’arrivée</label>
+            <select
+              value={packArrivalCityId}
+              onChange={(e) => setPackArrivalCityId(e.target.value)}
+              className="w-full min-h-[42px] px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+            >
+              {activeCountry.cities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center justify-end gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={packsLoading}
+              className="min-h-[44px] px-5 py-2 text-xs font-bold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl hover:opacity-90 disabled:opacity-50"
+            >
+              {packsLoading ? 'Calcul des 3 packs...' : 'Générer mes 3 packs (Arrivée → Départ)'}
+            </button>
+          </div>
+        </form>
+
+        {packsError && (
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-semibold text-red-700 dark:text-red-300">
+            {packsError}
+          </div>
+        )}
+
+        {packsResult && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2">
+            {packsResult.packs.map((pack) => (
+              <article
+                key={pack.tier}
+                className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                  pack.recommended
+                    ? 'bg-amber-50/60 dark:bg-slate-950 border-amber-400 dark:border-amber-600'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      {pack.recommended && (
+                        <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-0.5">
+                          Recommandé AMARO
+                        </span>
+                      )}
+                      <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                        {pack.tierLabel}
+                      </h3>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                        pack.withinBudget
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                      }`}
+                    >
+                      {pack.withinBudget
+                        ? 'Dans le budget'
+                        : `+${pack.budgetDeltaXof.toLocaleString('fr-FR')} FCFA`}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-600 dark:text-slate-400">{pack.tagline}</p>
+
+                  <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 text-xs tabular-nums">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Total estimé</span>
+                      <strong className="font-mono">
+                        {pack.totalEstimatedXof.toLocaleString('fr-FR')} FCFA
+                      </strong>
+                    </div>
+                    <div className="flex justify-between text-teal-800 dark:text-teal-300">
+                      <span>À payer maintenant</span>
+                      <strong className="font-mono">
+                        {pack.totalPayNowXof.toLocaleString('fr-FR')} FCFA
+                      </strong>
+                    </div>
+                    <div className="flex justify-between text-slate-500">
+                      <span>À payer sur place</span>
+                      <span className="font-mono">
+                        {pack.totalPayOnSiteXof.toLocaleString('fr-FR')} FCFA
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                    {pack.steps.map((st, idx) => (
+                      <div
+                        key={`${pack.tier}-step-${idx}`}
+                        className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-slate-500 font-mono">
+                          <span>
+                            J{st.dayIndex} · {st.startTime} · {st.phaseLabel}
+                          </span>
+                          <span>
+                            {st.isFreeTimeBlock
+                              ? 'Libre'
+                              : st.priceKnown
+                              ? `${st.totalStepXof.toLocaleString('fr-FR')} FCFA`
+                              : 'Sur demande'}
+                          </span>
+                        </div>
+                        <p className="font-semibold text-slate-900 dark:text-slate-100 line-clamp-1">
+                          {st.serviceTitle}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={bookingPackTier !== null || pack.bookableStepsCount === 0}
+                  onClick={() => void handleBookChosenPack(pack)}
+                  className="w-full min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-teal-700 hover:bg-teal-600 text-white disabled:opacity-45 transition-colors"
+                >
+                  {bookingPackTier === pack.tier
+                    ? 'Création des réservations...'
+                    : isSignedIn
+                    ? `Choisir ce pack (${pack.bookableStepsCount} réservations) et payer`
+                    : 'Se connecter pour réserver ce pack'}
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Natural Quick Starters */}
       <div className="flex items-center gap-2 overflow-x-auto py-3">

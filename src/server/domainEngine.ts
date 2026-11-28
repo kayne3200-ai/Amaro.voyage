@@ -5,7 +5,9 @@ import type {
   PhotoIndicatorType,
   ProviderOfferDoc,
   ServiceCategory,
+  TransportScope,
 } from '../types/amaro';
+import { checkTransportCoverageConflict } from '../lib/scheduleSlotHelper';
 import { BENIN_ACCOMMODATIONS_DIRECTORY } from '../data/beninAccommodations';
 import {
   BENIN_SERVICES_DIRECTORY,
@@ -73,6 +75,10 @@ export interface ServerServiceRecord {
   photoIndicator?: PhotoIndicatorType;
   verificationStatus?: 'verified' | 'partially_verified' | 'to_confirm' | 'unverified';
   structuredOffers?: ProviderOfferDoc[];
+  closedWeekdays?: number[];
+  openSeasons?: string[];
+  openingHours?: string;
+  availabilityStatus?: 'confirmed' | 'a_confirmer';
 }
 
 export interface ServerPilotStockRecord {
@@ -119,6 +125,8 @@ export interface ServerSystemSetting {
   dossierVerificationHours?: number;
   providerResponseHours?: number;
   balancePaymentHours?: number;
+  minAdvanceHours?: number;
+  dossierFeeDeadlineHours?: number;
   maxPendingPaymentFolders?: number;
   abandonmentRiskThreshold?: number;
   alternativeBudgetTolerancePercent?: number;
@@ -176,6 +184,7 @@ export interface ScheduleSlot {
   endTime: string;
   durationMinutes: number;
   checkOutDate?: string;
+  transportScope?: TransportScope;
   isFreeTimeBlock?: boolean;
 }
 
@@ -644,9 +653,213 @@ export function isPunctualUrbanOrDeliveryTransport(slot: {
 }
 
 export interface JourneyBrainRulesConfig {
+  countryCode?: string;
+  enforceSingleRoomPerNight?: boolean;
   maxVisitsCityChangeDay?: number;
   maxVisitsSameCityDay?: number;
   freeTimeBlocksPerDay?: number;
+  travelersCount?: number;
+  serviceCapacity?: number;
+  blockedDates?: string[];
+  closedWeekdays?: number[];
+  openSeasons?: string[];
+  openingHours?: string;
+  folderStartDate?: string;
+  folderEndDate?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  minAdvanceHours?: number;
+  nowIso?: string;
+  isReturnTransport?: boolean;
+  checkOutDate?: string;
+  candidateTransportScope?: TransportScope;
+  excludeItemId?: string;
+  candidateId?: string;
+}
+
+const CI_INTER_CITY_MINUTES: Record<string, number> = {
+  'abidjan|grand-bassam': 60,
+  'abidjan|assinie': 105,
+  'grand-bassam|assinie': 75,
+  'abidjan|yamoussoukro': 180,
+  'grand-bassam|yamoussoukro': 210,
+  'assinie|yamoussoukro': 255,
+  'abidjan|bouake': 270,
+  'yamoussoukro|bouake': 105,
+  'bouake|korhogo': 210,
+  'yamoussoukro|korhogo': 300,
+  'abidjan|korhogo': 450,
+  'abidjan|san-pedro': 300,
+  'abidjan|sassandra': 240,
+  'sassandra|san-pedro': 90,
+  'san-pedro|grand-bereby': 60,
+  'abidjan|grand-bereby': 360,
+  'abidjan|man': 420,
+  'yamoussoukro|man': 240,
+  'bouake|man': 270,
+  'san-pedro|man': 300,
+  'korhogo|man': 330,
+  'cotonou|abomey-calavi': 45,
+  'cotonou|ouidah': 60,
+  'abomey-calavi|ouidah': 50,
+  'cotonou|porto-novo': 60,
+  'cotonou|grand-popo': 90,
+  'ouidah|grand-popo': 45,
+};
+
+export function getInterCityTravelMinutes(cityA: string, cityB: string): number {
+  const a = String(cityA || '').trim().toLowerCase();
+  const b = String(cityB || '').trim().toLowerCase();
+  if (!a || !b || a === b) return 30;
+  return (
+    CI_INTER_CITY_MINUTES[`${a}|${b}`] ??
+    CI_INTER_CITY_MINUTES[`${b}|${a}`] ??
+    180
+  );
+}
+
+export function checkServiceAvailabilityForDateTime(params: {
+  blockedDates?: string[];
+  closedWeekdays?: number[];
+  openSeasons?: string[];
+  openingHours?: string;
+  date: string;
+  startTime?: string;
+  checkOutDate?: string;
+}): {
+  available: boolean;
+  conflict?: string;
+  availabilityStatus: 'confirmed' | 'a_confirmer';
+  warning?: string;
+} {
+  const { blockedDates, closedWeekdays, openSeasons, openingHours, date, startTime, checkOutDate } = params;
+  const datesToCheck: string[] = [date];
+  if (checkOutDate && isValidIsoDate(checkOutDate) && checkOutDate > date) {
+    let cursor = Date.parse(`${date}T00:00:00Z`);
+    const endMs = Date.parse(`${checkOutDate}T00:00:00Z`);
+    while (Number.isFinite(cursor) && cursor < endMs && datesToCheck.length < 30) {
+      const iso = new Date(cursor).toISOString().slice(0, 10);
+      if (!datesToCheck.includes(iso)) datesToCheck.push(iso);
+      cursor += 86_400_000;
+    }
+  }
+
+  if (Array.isArray(blockedDates) && blockedDates.length > 0) {
+    const blocked = datesToCheck.find((d) => blockedDates.includes(d));
+    if (blocked) {
+      return {
+        available: false,
+        availabilityStatus: 'confirmed',
+        conflict: `Date indisponible : cette fiche est fermée ou bloquée le ${blocked}.`,
+      };
+    }
+  }
+
+  const hasClosedDays = Array.isArray(closedWeekdays) && closedWeekdays.length > 0;
+  const hasSeasons = Array.isArray(openSeasons) && openSeasons.length > 0;
+  const cleanHours = String(openingHours || '').trim();
+  const hasHours = /^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(cleanHours);
+
+  if (hasClosedDays && isValidIsoDate(date)) {
+    const dayIdx = new Date(`${date}T12:00:00Z`).getUTCDay();
+    if (closedWeekdays!.includes(dayIdx)) {
+      const dayNames = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+      return {
+        available: false,
+        availabilityStatus: 'confirmed',
+        conflict: `Établissement fermé le ${dayNames[dayIdx]} (${date}). Choisissez un autre jour.`,
+      };
+    }
+  }
+
+  if (hasSeasons && isValidIsoDate(date)) {
+    const monthNum = Number(date.slice(5, 7));
+    const monthStr = date.slice(5, 7);
+    const normalized = openSeasons!.map((s) => String(s).trim().toLowerCase());
+    const matchesMonth = normalized.some((s) => {
+      if (s === monthStr || Number(s) === monthNum) return true;
+      if (
+        s === 'all' ||
+        s === 'toute_l_annee' ||
+        s === 'toute l’année' ||
+        s === "toute l'annee" ||
+        s === 'janvier - décembre' ||
+        s === 'janvier - decembre'
+      ) {
+        return true;
+      }
+      if (s === 'haute_saison' || s === 'saison_seche') return [11, 12, 1, 2, 3, 4].includes(monthNum);
+      if (s === 'saison_pluies') return [5, 6, 7, 8, 9, 10].includes(monthNum);
+      return false;
+    });
+    if (!matchesMonth) {
+      return {
+        available: false,
+        availabilityStatus: 'confirmed',
+        conflict: `Prestation fermée sur cette saison (${date}). Consultez les mois d’ouverture déclarés.`,
+      };
+    }
+  }
+
+  if (hasHours && startTime && isValidTimeHhMm(startTime)) {
+    const [rawStart, rawEnd] = cleanHours.split('-').map((s) => s.trim());
+    const openMin = parseMinutes(rawStart);
+    const closeMin = parseMinutes(rawEnd);
+    const reqMin = parseMinutes(startTime);
+    if (reqMin < openMin || reqMin > closeMin) {
+      return {
+        available: false,
+        availabilityStatus: 'confirmed',
+        conflict: `Horaire refusé : l’établissement est ouvert uniquement de ${rawStart} à ${rawEnd}.`,
+      };
+    }
+  }
+
+  if (!hasClosedDays && !hasSeasons && !hasHours) {
+    return {
+      available: true,
+      availabilityStatus: 'a_confirmer',
+      warning: 'Horaires ou jours de fermeture non précisés sur la fiche : statut marqué « à confirmer ».',
+    };
+  }
+
+  return {
+    available: true,
+    availabilityStatus: 'confirmed',
+  };
+}
+
+export function checkFolderNightsCoverage(
+  startDate: string,
+  endDate: string,
+  accommodationSlots: Array<{ date: string; checkOutDate?: string }>
+): { covered: boolean; missingNights: string[] } {
+  if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate) || endDate <= startDate) {
+    return { covered: true, missingNights: [] };
+  }
+  const missingNights: string[] = [];
+  let cursor = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  let guard = 0;
+  while (cursor < endMs && guard < 60) {
+    const night = new Date(cursor).toISOString().slice(0, 10);
+    const hasLodging = accommodationSlots.some((s) => {
+      if (s.date === night) return true;
+      if (s.checkOutDate && s.checkOutDate > s.date) {
+        return night >= s.date && night < s.checkOutDate;
+      }
+      return false;
+    });
+    if (!hasLodging) {
+      missingNights.push(night);
+    }
+    cursor += 86_400_000;
+    guard += 1;
+  }
+  return {
+    covered: missingNights.length === 0,
+    missingNights,
+  };
 }
 
 export function evaluateJourneyBrain(
@@ -666,6 +879,9 @@ export function evaluateJourneyBrain(
 ) {
   const conflicts: string[] = [];
   const warnings: string[] = [];
+  const filteredExistingItems = rulesConfig?.excludeItemId
+    ? existingItems.filter((it) => it.id !== rulesConfig.excludeItemId)
+    : existingItems;
 
   const maxVisitsCityChange =
     typeof rulesConfig?.maxVisitsCityChangeDay === 'number'
@@ -682,13 +898,180 @@ export function evaluateJourneyBrain(
       involvesCityChange: false,
       computedEndTime: '00:00',
       conflicts: ['Format de date (AAAA-MM-JJ) ou d’heure (HH:MM) invalide.'],
-      warnings: [],
+      warnings: [] as string[],
+      availabilityStatus: 'a_confirmer' as const,
+      isUrgent: false,
     };
+  }
+
+  // Règle d'ordre 1 : Pas d'hébergement sans date d'arrivée du dossier (lorsque vérifié avec le dossier)
+  if (
+    candidate.category === 'accommodation' &&
+    rulesConfig &&
+    'folderStartDate' in rulesConfig &&
+    !isValidIsoDate(String(rulesConfig.folderStartDate || ''))
+  ) {
+    conflicts.push('Indiquez d’abord votre date d’arrivée dans le dossier avant de réserver un hébergement.');
+  }
+  if (
+    candidate.category === 'accommodation' &&
+    rulesConfig?.folderStartDate &&
+    isValidIsoDate(rulesConfig.folderStartDate) &&
+    candidate.date < rulesConfig.folderStartDate
+  ) {
+    conflicts.push(
+      `Date d’hébergement (${candidate.date}) antérieure à votre date d’arrivée (${rulesConfig.folderStartDate}).`
+    );
   }
 
   const candidateStart = parseMinutes(candidate.startTime);
   const candidateDuration = Math.max(15, Number(candidate.durationMinutes || 90));
   const candidateEnd = candidateStart + candidateDuration;
+
+  const isAirportOrReturnKeyword = (slot: { serviceId?: string; serviceTitle?: string }) => {
+    const raw = `${slot.serviceId || ''} ${slot.serviceTitle || ''}`.toLowerCase();
+    return raw.includes('aeroport') || raw.includes('aéroport') || raw.includes('retour') || raw.includes('airport');
+  };
+
+  // Règle d'ordre 2 & marge avant vol retour : Pas de transport retour sans heure de vol retour, et marge >= 240 min (4 h)
+  const looksLikeReturnTransport =
+    candidate.category === 'transport' &&
+    (rulesConfig?.isReturnTransport === true ||
+      (Boolean(rulesConfig?.folderEndDate) &&
+        candidate.date === rulesConfig?.folderEndDate &&
+        isAirportOrReturnKeyword(candidate)));
+
+  if (looksLikeReturnTransport) {
+    if (!rulesConfig?.returnFlightTime || !isValidTimeHhMm(rulesConfig.returnFlightTime)) {
+      conflicts.push('Renseignez d’abord votre heure de vol retour avant de réserver le transport de retour.');
+    } else {
+      const returnFlightMin = parseMinutes(rulesConfig.returnFlightTime);
+      if (candidateStart > returnFlightMin - 240) {
+        conflicts.push(
+          `Marge avant vol retour insuffisante : prévoyez le départ du transport retour au moins 4 h avant votre vol (${rulesConfig.returnFlightTime}).`
+        );
+      }
+    }
+  }
+
+  // Marge après atterrissage : pas d'activité avant +3 h (180 min) après l'atterrissage le jour d'arrivée
+  const isAirportTransferOrUrban = (slot: {
+    category?: string;
+    serviceId?: string;
+    serviceTitle?: string;
+    providerId?: string;
+  }) => {
+    if (slot.category !== 'transport') return false;
+    if (isPunctualUrbanOrDeliveryTransport(slot)) return true;
+    const svc = `${slot.serviceId || ''} ${slot.serviceTitle || ''}`.toLowerCase();
+    return svc.includes('aeroport') || svc.includes('aéroport');
+  };
+
+  if (
+    rulesConfig?.folderStartDate &&
+    isValidIsoDate(rulesConfig.folderStartDate) &&
+    candidate.date === rulesConfig.folderStartDate &&
+    candidate.category !== 'accommodation' &&
+    !isAirportTransferOrUrban(candidate) &&
+    rulesConfig.arrivalFlightTime &&
+    isValidTimeHhMm(rulesConfig.arrivalFlightTime)
+  ) {
+    const arrivalMin = parseMinutes(rulesConfig.arrivalFlightTime);
+    if (candidateStart < arrivalMin + 180) {
+      conflicts.push(
+        `Marge après atterrissage insuffisante : attendez au moins 3 h après votre atterrissage (${rulesConfig.arrivalFlightTime}) avant la première activité.`
+      );
+    }
+  }
+
+  // Marge de sécurité avant vol retour pour activités le dernier jour
+  if (
+    rulesConfig?.folderEndDate &&
+    isValidIsoDate(rulesConfig.folderEndDate) &&
+    candidate.date === rulesConfig.folderEndDate &&
+    candidate.category !== 'accommodation' &&
+    candidate.category !== 'transport' &&
+    rulesConfig.returnFlightTime &&
+    isValidTimeHhMm(rulesConfig.returnFlightTime)
+  ) {
+    const returnFlightMin = parseMinutes(rulesConfig.returnFlightTime);
+    if (candidateEnd > returnFlightMin - 240) {
+      conflicts.push(
+        `Activité trop tardive le jour du départ : terminez au moins 4 h avant votre vol retour (${rulesConfig.returnFlightTime}).`
+      );
+    }
+  }
+
+  // Règle capacité : le nombre de voyageurs doit tenir dans la chambre, le véhicule ou le guide choisi
+  if (
+    typeof rulesConfig?.travelersCount === 'number' &&
+    typeof rulesConfig?.serviceCapacity === 'number' &&
+    rulesConfig.serviceCapacity > 0 &&
+    rulesConfig.travelersCount > rulesConfig.serviceCapacity
+  ) {
+    conflicts.push(
+      `Capacité insuffisante : ce choix accueille au maximum ${rulesConfig.serviceCapacity} personne(s), vous êtes ${rulesConfig.travelersCount} voyageur(s).`
+    );
+  }
+
+  // Règle disponibilités : jours de fermeture, saisons, horaires déclarés (ou "à confirmer" si non déclarés)
+  const availCheck = checkServiceAvailabilityForDateTime({
+    blockedDates: rulesConfig?.blockedDates,
+    closedWeekdays: rulesConfig?.closedWeekdays,
+    openSeasons: rulesConfig?.openSeasons,
+    openingHours: rulesConfig?.openingHours,
+    date: candidate.date,
+    startTime: candidate.startTime,
+    checkOutDate: rulesConfig?.checkOutDate,
+  });
+  if (!availCheck.available && availCheck.conflict) {
+    conflicts.push(availCheck.conflict);
+  } else if (availCheck.warning) {
+    warnings.push(availCheck.warning);
+  }
+
+  // Règle délai minimum (défaut 72h, réglable par l'admin) : marque "urgente" en dessous du seuil
+  const minAdvHours = Math.max(0, Number(rulesConfig?.minAdvanceHours ?? 72));
+  const nowMs = rulesConfig?.nowIso ? Date.parse(rulesConfig.nowIso) : Date.now();
+  const targetMs = Date.parse(`${candidate.date}T${candidate.startTime}:00Z`);
+  let isUrgent = false;
+  let urgentReason: string | undefined;
+  if (Number.isFinite(nowMs) && Number.isFinite(targetMs) && minAdvHours > 0) {
+    const diffHours = (targetMs - nowMs) / 3_600_000;
+    if (diffHours < minAdvHours) {
+      isUrgent = true;
+      urgentReason = `Demande urgente : prévue dans moins de ${minAdvHours} h avant le début du séjour.`;
+      warnings.push(urgentReason);
+    }
+  }
+
+  // A1 & B2 : Couverture transport (ponctuel 1 jour / multi-jours / journalier) et transfert aéroport unique
+  if (candidate.category === 'transport') {
+    const scopeConflict = checkTransportCoverageConflict(
+      filteredExistingItems.map((it) => ({
+        id: it.id,
+        category: it.category,
+        date: it.date,
+        checkOutDate: it.checkOutDate,
+        transportScope: it.transportScope,
+        serviceId: it.serviceId,
+        serviceTitle: it.serviceTitle,
+        startTime: it.startTime,
+      })),
+      {
+        id: rulesConfig?.candidateId || rulesConfig?.excludeItemId,
+        date: candidate.date,
+        checkOutDate: rulesConfig?.checkOutDate,
+        transportScope: rulesConfig?.candidateTransportScope,
+        serviceId: candidate.serviceId,
+        serviceTitle: candidate.serviceTitle,
+        startTime: candidate.startTime,
+      }
+    );
+    if (scopeConflict) {
+      conflicts.push(scopeConflict);
+    }
+  }
 
   // Partie 8 — Transport Principal Exclusivity Rule across the itinerary
   if (
@@ -697,7 +1080,7 @@ export function evaluateJourneyBrain(
   ) {
     const candidateProviderId = resolveTransportProviderId(candidate);
     if (candidateProviderId) {
-      const conflictingTransport = existingItems.find((it) => {
+      const conflictingTransport = filteredExistingItems.find((it) => {
         if (it.category !== 'transport') return false;
         if (isPunctualUrbanOrDeliveryTransport(it)) return false;
         const existingProviderId = resolveTransportProviderId(it);
@@ -711,11 +1094,17 @@ export function evaluateJourneyBrain(
     }
   }
 
-  const sameDayItems = existingItems.filter((it) => it.date === candidate.date);
+  const sameDayItems = filteredExistingItems.filter((it) => it.date === candidate.date);
 
-  const citiesOnDay = new Set<string>(sameDayItems.map((it) => String(it.cityId)));
-  citiesOnDay.add(String(candidate.cityId));
-  const involvesCityChange = citiesOnDay.size > 1;
+  const citiesForRelocationCheck = new Set<string>(
+    sameDayItems
+      .filter((it) => !isAirportTransferOrUrban(it))
+      .map((it) => String(it.cityId))
+  );
+  if (!isAirportTransferOrUrban(candidate)) {
+    citiesForRelocationCheck.add(String(candidate.cityId));
+  }
+  const involvesCityChange = citiesForRelocationCheck.size > 1;
 
   const allDaySiteCities = new Set<string>(
     sameDayItems
@@ -733,9 +1122,6 @@ export function evaluateJourneyBrain(
     existingSiteVisits +
     (candidate.category === 'site' && !candidate.isFreeTimeBlock ? 1 : 0);
 
-  // Point 5.1 — Harmonized configurable visit rules:
-  // - On a city-change day: up to `maxVisitsCityChange` (default 1) site visit in addition to the intercity trip; never visits across 2 distinct cities on the same day.
-  // - In the same city: up to `maxVisitsSameCity` (default 2) site visits per day.
   if (allDaySiteCities.size > 1) {
     conflicts.push(
       'Règle Journey Brain : Les visites touristiques dans deux villes différentes le même jour (changement de ville) sont interdites afin de préserver un rythme réaliste.'
@@ -754,7 +1140,7 @@ export function evaluateJourneyBrain(
     );
   }
 
-  // Point 9.3 — Mandatory Free-Time Breathing Room Alert (non-blocking warning if day gets dense)
+  // Point 9.3 — Mandatory Free-Time Breathing Room Alert
   const activeDaySlots = sameDayItems.filter(
     (it) => it.category !== 'accommodation' && !it.isFreeTimeBlock
   );
@@ -772,13 +1158,16 @@ export function evaluateJourneyBrain(
     );
   }
 
-  // Partie 7 & B2 — Accommodation Coherence:
-  // Multiple rooms in the SAME establishment (same serviceId) on the same night are allowed;
-  // two DIFFERENT accommodation establishments on the same night (including multi-night stays [date, checkOutDate)) are strictly rejected.
+  // Règle Hébergement :
+  // En Côte d'Ivoire (strict 1 chambre / hébergement par nuit et par groupe) vs mode multi-chambres historique
   if (candidate.category === 'accommodation') {
-    const otherLodging = existingItems.find((it) => {
+    const strictSingleRoom =
+      rulesConfig?.countryCode === 'CI' || rulesConfig?.enforceSingleRoomPerNight === true;
+    const otherLodging = filteredExistingItems.find((it) => {
       if (it.category !== 'accommodation') return false;
-      if (candidate.serviceId && it.serviceId === candidate.serviceId) return false;
+      if (!strictSingleRoom && candidate.serviceId && it.serviceId === candidate.serviceId) {
+        return false;
+      }
       if (it.date === candidate.date) return true;
       if (it.checkOutDate && it.checkOutDate > it.date) {
         return candidate.date >= it.date && candidate.date < it.checkOutDate;
@@ -787,8 +1176,55 @@ export function evaluateJourneyBrain(
     });
     if (otherLodging) {
       conflicts.push(
-        `Règle Hébergement : Un autre établissement (« ${otherLodging.serviceTitle} ») est déjà prévu pour la même nuit (${candidate.date}). Vous pouvez réserver plusieurs chambres dans le même établissement, mais pas deux hébergements différents la même nuit.`
+        strictSingleRoom
+          ? `Une seule chambre / un seul hébergement par nuit et par groupe est autorisé : « ${otherLodging.serviceTitle} » couvre déjà la nuit du ${candidate.date}.`
+          : `Règle Hébergement : Un autre établissement (« ${otherLodging.serviceTitle} ») est déjà prévu pour la même nuit (${candidate.date}). Vous pouvez réserver plusieurs chambres dans le même établissement, mais pas deux hébergements différents la même nuit.`
       );
+    }
+
+    // B4 (Sens Hébergement -> Activités du jour) : vérifier la faisabilité routière si des activités sont déjà prévues dans une autre ville ce jour-là
+    for (const dayAct of sameDayItems) {
+      if (dayAct.category === 'accommodation' || dayAct.category === 'transport' || dayAct.isFreeTimeBlock) {
+        continue;
+      }
+      if (dayAct.cityId && candidate.cityId && dayAct.cityId.toLowerCase() !== candidate.cityId.toLowerCase()) {
+        const roadMins = getInterCityTravelMinutes(dayAct.cityId, candidate.cityId);
+        const actEnd = parseMinutes(dayAct.startTime) + Math.max(15, Number(dayAct.durationMinutes || 60));
+        if (roadMins >= 240 && actEnd + roadMins > 22 * 60 + 30) {
+          conflicts.push(
+            `Cohérence géographique impossible : « ${dayAct.serviceTitle} » est prévu à ${dayAct.cityId} jusqu’à ${dayAct.endTime}, avec ~${Math.round(roadMins / 60)} h de route vers votre hébergement à ${candidate.cityId}.`
+          );
+        }
+      }
+    }
+  }
+
+  // B4 (Sens Activités -> Hébergement couvrant la date) : faisabilité géographique aller/retour dans la journée
+  if (candidate.category !== 'accommodation' && candidate.category !== 'transport' && !candidate.isFreeTimeBlock) {
+    const activeLodgingForDate = filteredExistingItems.find((it) => {
+      if (it.category !== 'accommodation') return false;
+      if (it.date === candidate.date) return true;
+      if (it.checkOutDate && it.checkOutDate > it.date) {
+        return candidate.date >= it.date && candidate.date < it.checkOutDate;
+      }
+      return false;
+    });
+    if (
+      activeLodgingForDate &&
+      activeLodgingForDate.cityId &&
+      candidate.cityId &&
+      activeLodgingForDate.cityId.toLowerCase() !== candidate.cityId.toLowerCase()
+    ) {
+      const roadMins = getInterCityTravelMinutes(activeLodgingForDate.cityId, candidate.cityId);
+      const impossibleSameDay =
+        roadMins >= 240 ||
+        candidateStart < 6 * 60 + roadMins ||
+        candidateEnd + roadMins > 22 * 60 + 30;
+      if (impossibleSameDay) {
+        conflicts.push(
+          `Cohérence géographique : vous dormez à ${activeLodgingForDate.cityId} le ${candidate.date} (~${Math.round((roadMins / 60) * 10) / 10} h de route vers ${candidate.cityId}). Prévoyez un hébergement à ${candidate.cityId} ou avancez l’horaire.`
+        );
+      }
     }
   }
 
@@ -798,7 +1234,10 @@ export function evaluateJourneyBrain(
     }
     const itemStart = parseMinutes(item.startTime);
     const itemEnd = itemStart + Math.max(15, Number(item.durationMinutes || 60));
-    const travelBuffer = item.cityId !== candidate.cityId ? 180 : 30;
+    const isDifferentCity = item.cityId !== candidate.cityId;
+    const travelBuffer = isDifferentCity
+      ? getInterCityTravelMinutes(item.cityId, candidate.cityId)
+      : 30;
 
     if (
       candidateStart < itemEnd + travelBuffer &&
@@ -808,9 +1247,13 @@ export function evaluateJourneyBrain(
         conflicts.push(
           `Chevauchement horaire direct avec « ${item.serviceTitle} » (${item.startTime}–${item.endTime}).`
         );
+      } else if (isDifferentCity) {
+        conflicts.push(
+          `Trajet entre villes trop serré : prévoyez au moins ${travelBuffer} min de route entre ${item.cityId} et ${candidate.cityId} autour de « ${item.serviceTitle} ».`
+        );
       } else {
         warnings.push(
-          `Temps de déplacement insuffisant (${travelBuffer} min recommandées) avec « ${item.serviceTitle} » (${item.cityId}).`
+          `Temps de pause court (${travelBuffer} min recommandées) avec « ${item.serviceTitle} » (${item.cityId}).`
         );
       }
     }
@@ -825,6 +1268,9 @@ export function evaluateJourneyBrain(
     computedEndTime: `${endH}:${endM}`,
     conflicts,
     warnings,
+    availabilityStatus: availCheck.availabilityStatus,
+    isUrgent,
+    urgentReason,
   };
 }
 

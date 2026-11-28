@@ -26,7 +26,7 @@ function loadFirebaseAppletConfig(): { projectId: string; firestoreDatabaseId: s
   };
 }
 
-async function initAmaroExpress(): Promise<Express> {
+async function initAmaroExpress(httpServer?: http.Server): Promise<Express> {
   registerTsx();
   const { createAmaroApp } = await import('./src/server/createAmaroApp');
   const { projectId, firestoreDatabaseId } = loadFirebaseAppletConfig();
@@ -37,9 +37,21 @@ async function initAmaroExpress(): Promise<Express> {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    if (process.env.DISABLE_HMR === undefined) {
+      process.env.DISABLE_HMR = 'true';
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ...(httpServer ? { ws: { server: httpServer } } : {}),
+        ...(process.env.DISABLE_HMR === 'true'
+          ? { hmr: false }
+          : httpServer
+            ? { hmr: { server: httpServer } }
+            : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -57,17 +69,6 @@ async function initAmaroExpress(): Promise<Express> {
 function startServer() {
   let activeApp: Express | null = null;
   let initError: unknown = null;
-
-  const readyPromise = initAmaroExpress()
-    .then((app) => {
-      activeApp = app;
-      return app;
-    })
-    .catch((err) => {
-      initError = err;
-      console.error('Server initialization error:', err);
-      return null;
-    });
 
   const server = http.createServer((req, res) => {
     if (activeApp) {
@@ -88,6 +89,17 @@ function startServer() {
       );
     });
   });
+
+  const readyPromise = initAmaroExpress(server)
+    .then((app) => {
+      activeApp = app;
+      return app;
+    })
+    .catch((err) => {
+      initError = err;
+      console.error('Server initialization error:', err);
+      return null;
+    });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`AMARO.VOYAGE server listening on http://0.0.0.0:${PORT}`);

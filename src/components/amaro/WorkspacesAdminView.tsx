@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import type {
   CatalogueItem,
+  CommunityPostDoc,
   CulturalStoryDoc,
   CurrencyCode,
   DataOriginType,
@@ -109,12 +110,13 @@ import {
 } from '../../data/emergencyRegistry';
 import { TRANSLATIONS } from '../../i18n/translations';
 import { AdminCensusTab } from './AdminCensusTab';
-import { AmaroPartnersView } from './AmaroPartnersView';
+import { AmaroPartnersView, type PartnerRegistrationInput } from './AmaroPartnersView';
 import { PilotConventioningView } from './PilotConventioningView';
 import {
   IDENTITY_STATUS_META,
   IdentityVerificationModal,
 } from './IdentityVerificationModal';
+import { NumericField } from './NumericField';
 
 interface UserPublicData {
   uid: string;
@@ -181,11 +183,7 @@ interface WorkspacesAdminViewProps {
   myReferrals: PartnerReferralDoc[];
   allPartners: PartnerProfileDoc[];
   allReferrals: PartnerReferralDoc[];
-  onRegisterPartner: (
-    displayName: string,
-    channelUrl: string,
-    desiredCode: string
-  ) => Promise<void>;
+  onRegisterPartner: (payload: PartnerRegistrationInput) => Promise<void>;
   onAdminUpdatePartnerStatus: (
     partnerId: string,
     status: 'active' | 'suspended' | 'pending',
@@ -196,6 +194,16 @@ interface WorkspacesAdminViewProps {
     nextStatus: PartnerCommissionStatus,
     clientPaid: boolean,
     providerSettled: boolean
+  ) => Promise<void>;
+  onAdminMarkReferralPaid?: (referralId: string) => Promise<void>;
+  userReferralBinding?: {
+    referredByCode?: string | null;
+    referredPartnerId?: string | null;
+  } | null;
+  allCommunityPosts?: CommunityPostDoc[];
+  onAdminModerateCommunityPost?: (
+    postId: string,
+    decision: 'approved' | 'rejected'
   ) => Promise<void>;
   // Admin workspace & Catalogue Management
   countrySetting: SystemSettingDoc | null;
@@ -302,6 +310,7 @@ interface WorkspacesAdminViewProps {
     alternativeProposal?: string;
     outcomeKind?: 'confirmed_available' | 'unavailable' | 'alternative_proposed';
     acceptedUnits?: number;
+    confirmedProviderPrice?: number;
     note?: string;
   }) => Promise<void>;
   onNotify: (message: string) => void;
@@ -370,6 +379,10 @@ export function WorkspacesAdminView({
   onRegisterPartner,
   onAdminUpdatePartnerStatus,
   onAdminUpdateReferral,
+  onAdminMarkReferralPaid,
+  userReferralBinding = null,
+  allCommunityPosts = [],
+  onAdminModerateCommunityPost,
   countrySetting,
   allCatalogueServices,
   allProviders,
@@ -416,6 +429,9 @@ export function WorkspacesAdminView({
   const [adminPartialUnitsByRes, setAdminPartialUnitsByRes] = useState<
     Record<string, number>
   >({});
+  const [confirmedPriceByRes, setConfirmedPriceByRes] = useState<
+    Record<string, number>
+  >({});
   const [identityModalContext, setIdentityModalContext] = useState<{
     reservation: ReservationDoc;
     role: 'admin';
@@ -453,6 +469,9 @@ export function WorkspacesAdminView({
   const [prefPace, setPrefPace] = useState<string>('respiration');
   const [prefDietary, setPrefDietary] = useState<string>('');
   const [prefMuteNonEssential, setPrefMuteNonEssential] = useState<boolean>(false);
+  const [prefNotifyEmail, setPrefNotifyEmail] = useState<boolean>(true);
+  const [prefNotifySms, setPrefNotifySms] = useState<boolean>(true);
+  const [prefNotifyWhatsapp, setPrefNotifyWhatsapp] = useState<boolean>(true);
   const [savingPrefs, setSavingPrefs] = useState<boolean>(false);
 
   const [exportingPersonal, setExportingPersonal] = useState<boolean>(false);
@@ -480,8 +499,14 @@ export function WorkspacesAdminView({
       setPrefPace(userSavedPrefs.travelPace || 'respiration');
       setPrefDietary(userSavedPrefs.dietaryNotes || '');
       setPrefMuteNonEssential(Boolean(userSavedPrefs.muteNonEssentialNotifications));
+      setPrefNotifyEmail(userSavedPrefs.notifyEmail !== false);
+      setPrefNotifySms(userSavedPrefs.notifySms !== false);
+      setPrefNotifyWhatsapp(userSavedPrefs.notifyWhatsapp !== false);
     }
   }, [userSavedPrefs]);
+
+  const [noShowConfirmReservationId, setNoShowConfirmReservationId] = useState<string | null>(null);
+  const [submittingNoShow, setSubmittingNoShow] = useState<boolean>(false);
 
   // 2. Admin Settings & Extended Governance State
   const [, setCommPct] = useState<number>(countrySetting?.commissionPercent ?? 10);
@@ -498,6 +523,12 @@ export function WorkspacesAdminView({
   );
   const [providerRespHours, setProviderRespHours] = useState<number>(
     countrySetting?.providerResponseHours ?? 24
+  );
+  const [minAdvanceHours, setMinAdvanceHours] = useState<number>(
+    countrySetting?.minAdvanceHours ?? 72
+  );
+  const [dossierFeeDeadlineHours, setDossierFeeDeadlineHours] = useState<number>(
+    countrySetting?.dossierFeeDeadlineHours ?? 48
   );
   const [maxVisitsChange, setMaxVisitsChange] = useState<number>(
     countrySetting?.maxVisitsCityChangeDay ?? 1
@@ -724,10 +755,16 @@ export function WorkspacesAdminView({
 
   // Admin Operational Tools State (Notifications, Deadlines, Dossier Fee, Governance, Multi-Admin, Content)
   const [notifChannels, setNotifChannels] = useState<
-    Record<string, { configured: boolean; status: string }>
+    Record<string, { configured: boolean; status: string; providerMode?: string }>
   >({});
   const [notifIssues, setNotifIssues] = useState<NotificationDispatchDoc[]>([]);
+  const [recentNotifDispatches, setRecentNotifDispatches] = useState<NotificationDispatchDoc[]>([]);
   const [loadingNotifIssues, setLoadingNotifIssues] = useState<boolean>(false);
+  const [retryingDispatchId, setRetryingDispatchId] = useState<string | null>(null);
+  const [testNotifChannel, setTestNotifChannel] = useState<'email' | 'sms' | 'whatsapp'>('email');
+  const [testNotifDest, setTestNotifDest] = useState<string>('');
+  const [testingNotif, setTestingNotif] = useState<boolean>(false);
+  const [testNotifResult, setTestNotifResult] = useState<string>('');
   const [evaluatingDeadlines, setEvaluatingDeadlines] = useState<boolean>(false);
   const [deadlineSummary, setDeadlineSummary] = useState<string>('');
   const [feeRejectReasonByFolder, setFeeRejectReasonByFolder] = useState<Record<string, string>>(
@@ -743,6 +780,41 @@ export function WorkspacesAdminView({
     Record<string, string>
   >({});
   const [exportingOperational, setExportingOperational] = useState<boolean>(false);
+  const [adminPole, setAdminPole] = useState<
+    'urgent' | 'finance' | 'catalogue' | 'comms' | 'governance' | 'all'
+  >('urgent');
+  const [gatewayDiag, setGatewayDiag] = useState<{
+    configured: boolean;
+    provider: string;
+    webhookSecretConfigured: boolean;
+    supportedProviders: string[];
+    manualFallbackActive: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin || subTab !== 'admin') return;
+    let active = true;
+    authorizedFetch('/api/amaro/payments/gateway-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setGatewayDiag({
+          configured: Boolean(data.configured),
+          provider: String(data.provider || ''),
+          webhookSecretConfigured: Boolean(data.webhookSecretConfigured),
+          supportedProviders: Array.isArray(data.supportedProviders)
+            ? data.supportedProviders
+            : [],
+          manualFallbackActive: Boolean(data.manualFallbackActive ?? !data.configured),
+        });
+      })
+      .catch(() => {
+        // Non-blocking diagnostic check
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, subTab]);
 
   // Editable Platform Content State (excludes legacy combined duplicate 'transparence_garanties')
   const contentSlugs = Object.keys(DEFAULT_PLATFORM_CONTENT).filter(
@@ -782,6 +854,8 @@ export function WorkspacesAdminView({
       setTaxPct(countrySetting.taxPercent);
       setDossierFeeXof(countrySetting.dossierFeeXof ?? 20000);
       setProviderRespHours(countrySetting.providerResponseHours ?? 24);
+      setMinAdvanceHours(countrySetting.minAdvanceHours ?? 72);
+      setDossierFeeDeadlineHours(countrySetting.dossierFeeDeadlineHours ?? 48);
       setMaxVisitsChange(countrySetting.maxVisitsCityChangeDay ?? 1);
       setMaxVisitsSame(countrySetting.maxVisitsSameCityDay ?? 2);
       setLocalContribPct(countrySetting.localContributionPercent ?? 0);
@@ -841,6 +915,7 @@ export function WorkspacesAdminView({
         const data = await res.json();
         setNotifChannels(data.channels || {});
         setNotifIssues(Array.isArray(data.issues) ? data.issues : []);
+        setRecentNotifDispatches(Array.isArray(data.recentDispatches) ? data.recentDispatches : []);
       }
     } catch {
       // non-blocking
@@ -953,10 +1028,14 @@ export function WorkspacesAdminView({
     };
   }, [allReservations, allFolders, countrySetting]);
 
-  const handleReportNoShow = async (reservationId: string) => {
-    if (!window.confirm('Confirmer le signalement de non-présentation (No-Show) pour cette réservation ? La caution sera conservée. Si le client atteint 2 no-shows, son compte sera automatiquement bloqué.')) {
-      return;
-    }
+  const handleReportNoShow = (reservationId: string) => {
+    setNoShowConfirmReservationId(reservationId);
+  };
+
+  const confirmReportNoShow = async () => {
+    const reservationId = noShowConfirmReservationId;
+    if (!reservationId || submittingNoShow) return;
+    setSubmittingNoShow(true);
     try {
       const res = await authorizedFetch(`/api/amaro/reservations/${encodeURIComponent(reservationId)}/transition`, {
         method: 'POST',
@@ -968,12 +1047,15 @@ export function WorkspacesAdminView({
         onNotify(data.error || 'Erreur lors du signalement de no-show.');
         return;
       }
+      setNoShowConfirmReservationId(null);
       onNotify('No-show enregistré. La caution est conservée.' + (data.clientBlocked ? ' Compte client bloqué suite à 2 no-shows.' : ''));
       if (onRecheckFirestore) {
         await onRecheckFirestore();
       }
     } catch {
       onNotify('Erreur réseau lors du signalement no-show.');
+    } finally {
+      setSubmittingNoShow(false);
     }
   };
 
@@ -1240,6 +1322,58 @@ export function WorkspacesAdminView({
     }
   };
 
+  const handleRetryNotificationDispatch = async (dispatchId: string) => {
+    setRetryingDispatchId(dispatchId);
+    try {
+      const res = await authorizedFetch(
+        `/api/amaro/admin/notifications/retry/${encodeURIComponent(dispatchId)}`,
+        { method: 'POST' }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        onNotify(data.error || 'Échec de relance de la notification.');
+        return;
+      }
+      onNotify(`${data.summary || 'Relance exécutée'} (${data.status}).`);
+      await loadNotificationIssues();
+    } catch {
+      onNotify('Erreur réseau lors de la relance.');
+    } finally {
+      setRetryingDispatchId(null);
+    }
+  };
+
+  const handleTestNotificationChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!testNotifDest.trim()) return;
+    setTestingNotif(true);
+    setTestNotifResult('');
+    try {
+      const res = await authorizedFetch('/api/amaro/admin/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: testNotifChannel,
+          destination: testNotifDest.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTestNotifResult(data.error || 'Erreur lors du test.');
+        return;
+      }
+      const msg = `[${String(data.channel || testNotifChannel).toUpperCase()}] ${data.summary}${
+        data.errorDetail ? ` (${data.errorDetail})` : ''
+      }`;
+      setTestNotifResult(msg);
+      await loadNotificationIssues();
+    } catch {
+      setTestNotifResult('Erreur réseau lors du test de canal.');
+    } finally {
+      setTestingNotif(false);
+    }
+  };
+
   const handleVerifyDossierFee = async (
     folderId: string,
     decision: 'approve' | 'reject'
@@ -1485,6 +1619,7 @@ export function WorkspacesAdminView({
           onRegisterPartner={onRegisterPartner}
           onAdminUpdatePartnerStatus={onAdminUpdatePartnerStatus}
           onAdminUpdateReferral={onAdminUpdateReferral}
+          onAdminMarkReferralPaid={onAdminMarkReferralPaid}
           onAdminSavePartnerSettings={async (
             partnerCommissionPercent,
             attributionWindowDays,
@@ -1750,6 +1885,12 @@ export function WorkspacesAdminView({
                     <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
                       Mon Profil &amp; Coordonnées Confidentielles
                     </h2>
+                    {userReferralBinding?.referredByCode && (
+                      <p className="text-xs font-semibold text-teal-800 dark:text-teal-300">
+                        Code parrain rattaché à votre inscription :{' '}
+                        <span className="font-mono">{userReferralBinding.referredByCode}</span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1849,6 +1990,9 @@ export function WorkspacesAdminView({
                           dietaryNotes: prefsConsent ? prefDietary.trim() : '',
                           favoriteInterests: [],
                           muteNonEssentialNotifications: prefMuteNonEssential,
+                          notifyEmail: prefNotifyEmail,
+                          notifySms: prefNotifySms,
+                          notifyWhatsapp: prefNotifyWhatsapp,
                           phoneNumberDeclared: phone.trim(),
                           phoneVerified: false,
                         });
@@ -1859,7 +2003,7 @@ export function WorkspacesAdminView({
                     className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3"
                   >
                     <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                      Préférences de voyage mémorisées &amp; Calme des notifications
+                      Préférences de voyage mémorisées &amp; Canaux de notification
                     </h3>
                     <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                       <input
@@ -1902,6 +2046,33 @@ export function WorkspacesAdminView({
                         />
                       </div>
                     )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <label className="flex items-center gap-2 p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={prefNotifyEmail}
+                          onChange={(e) => setPrefNotifyEmail(e.target.checked)}
+                        />
+                        <span>Alertes E-mail</span>
+                      </label>
+                      <label className="flex items-center gap-2 p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={prefNotifySms}
+                          onChange={(e) => setPrefNotifySms(e.target.checked)}
+                        />
+                        <span>Alertes SMS</span>
+                      </label>
+                      <label className="flex items-center gap-2 p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={prefNotifyWhatsapp}
+                          onChange={(e) => setPrefNotifyWhatsapp(e.target.checked)}
+                        />
+                        <span>Alertes WhatsApp</span>
+                      </label>
+                    </div>
 
                     <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                       <input
@@ -2006,75 +2177,77 @@ export function WorkspacesAdminView({
          ===================================================================== */}
       {subTab === 'admin' && (
         <div className="space-y-6">
-          <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <Database className="w-4 h-4" />
-                  <span>Transparence Infrastructure · Cloud Firestore &amp; Export Opérationnel</span>
+          {(!isAdmin || adminPole === 'governance' || adminPole === 'all') && (
+            <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <Database className="w-4 h-4" />
+                    <span>Transparence Infrastructure · Cloud Firestore &amp; Export Opérationnel</span>
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                    État Vérifié de la Base de Données &amp; Sauvegarde Opérationnelle (7.3)
+                  </h2>
                 </div>
-                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                  État Vérifié de la Base de Données &amp; Sauvegarde Opérationnelle (7.3)
-                </h2>
-              </div>
 
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void onRecheckFirestore()}
-                  className="min-h-[44px] px-4 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 rounded-xl"
-                >
-                  Tester la connexion Cloud
-                </button>
-                {isAdmin && (
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={exportingOperational}
-                    onClick={() => void handleAdminOperationalExport()}
-                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl"
+                    onClick={() => void onRecheckFirestore()}
+                    className="min-h-[44px] px-4 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 rounded-xl whitespace-nowrap shrink-0"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>
-                      {exportingOperational
-                        ? 'Export en cours...'
-                        : 'Export opérationnel Admin (JSON)'}
-                    </span>
+                    Tester la connexion Cloud
                   </button>
-                )}
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={exportingOperational}
+                      onClick={() => void handleAdminOperationalExport()}
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {exportingOperational
+                          ? 'Export en cours...'
+                          : 'Export opérationnel Admin (JSON)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs font-mono tabular-nums">
-              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
-                <span className="text-slate-500 block font-sans">Projet Cloud actif</span>
-                <strong className="text-slate-900 dark:text-slate-100 break-all">
-                  {FIREBASE_CLOUD_META.projectId}
-                </strong>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs font-mono tabular-nums">
+                <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
+                  <span className="text-slate-500 block font-sans">Projet Cloud actif</span>
+                  <strong className="text-slate-900 dark:text-slate-100 break-all">
+                    {FIREBASE_CLOUD_META.projectId}
+                  </strong>
+                </div>
+                <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
+                  <span className="text-slate-500 block font-sans">Base Firestore dédiée</span>
+                  <strong className="text-slate-900 dark:text-slate-100 break-all">
+                    {FIREBASE_CLOUD_META.firestoreDatabaseId}
+                  </strong>
+                </div>
+                <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
+                  <span className="text-slate-500 block font-sans">Sonde réseau Cloud en direct</span>
+                  <strong
+                    className={
+                      firestoreProbe?.reachable
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }
+                  >
+                    {firestoreProbe
+                      ? firestoreProbe.reachable
+                        ? 'Connectée & Règles déployées'
+                        : `Hors-ligne (${firestoreProbe.error || 'vérifier réseau'})`
+                      : 'Vérification...'}
+                  </strong>
+                </div>
               </div>
-              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
-                <span className="text-slate-500 block font-sans">Base Firestore dédiée</span>
-                <strong className="text-slate-900 dark:text-slate-100 break-all">
-                  {FIREBASE_CLOUD_META.firestoreDatabaseId}
-                </strong>
-              </div>
-              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
-                <span className="text-slate-500 block font-sans">Sonde réseau Cloud en direct</span>
-                <strong
-                  className={
-                    firestoreProbe?.reachable
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-amber-700 dark:text-amber-400'
-                  }
-                >
-                  {firestoreProbe
-                    ? firestoreProbe.reachable
-                      ? 'Connectée & Règles déployées'
-                      : `Hors-ligne (${firestoreProbe.error || 'vérifier réseau'})`
-                    : 'Vérification...'}
-                </strong>
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {!isAdmin ? (
             <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-2">
@@ -2087,8 +2260,87 @@ export function WorkspacesAdminView({
             </div>
           ) : (
             <>
-              {/* Alertes en direct : nouvelles demandes partenaires & prestations à valider */}
+              {/* Segmented 6-Pole Admin Bar */}
               {(() => {
+                const pendingPartnerRequestsCount = allProviders.filter(
+                  (p) => p.verificationStatus === 'pending'
+                ).length;
+                const pendingPartnerServicesCount = mergedAllServices.filter(
+                  (s) => s.providerId?.startsWith('prv-') && s.status !== 'published'
+                ).length;
+                const actionNeededReservationsCount = allReservations.filter(
+                  (r) =>
+                    r.status === 'pending_provider' ||
+                    r.status === 'awaiting_payment' ||
+                    r.paymentStatus === 'initiated'
+                ).length;
+                const urgentTotalCount =
+                  feeQueueFolders.length +
+                  pendingPartnerRequestsCount +
+                  pendingPartnerServicesCount +
+                  actionNeededReservationsCount +
+                  notifIssues.length;
+                const commsPendingCount =
+                  notifIssues.length +
+                  allReviews.filter((r) => r.moderationStatus === 'pending').length +
+                  allThankYous.filter((t) => t.status === 'pending_admin').length +
+                  allStories.filter((st) => st.moderationStatus === 'pending').length;
+
+                const poles: Array<{
+                  id: typeof adminPole;
+                  label: string;
+                  count?: number;
+                }> = [
+                  { id: 'urgent', label: 'À traiter', count: urgentTotalCount },
+                  { id: 'finance', label: 'Paiements & Revenus', count: feeQueueFolders.length },
+                  { id: 'catalogue', label: 'Catalogue & Offres', count: tableCountryServices.length },
+                  { id: 'comms', label: 'Canaux & Avis', count: commsPendingCount },
+                  {
+                    id: 'governance',
+                    label: 'Gouvernance & Légal',
+                    count: missingAdminRequiredFields.length,
+                  },
+                  { id: 'all', label: 'Tout afficher' },
+                ];
+
+                return (
+                  <div className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center gap-1.5 overflow-x-auto">
+                    {poles.map((pole) => {
+                      const active = adminPole === pole.id;
+                      return (
+                        <button
+                          key={pole.id}
+                          type="button"
+                          onClick={() => setAdminPole(pole.id)}
+                          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                            active
+                              ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
+                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{pole.label}</span>
+                          {typeof pole.count === 'number' && pole.count > 0 && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md font-mono text-[11px] font-bold ${
+                                active
+                                  ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950'
+                                  : pole.id === 'urgent'
+                                  ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {pole.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              {/* Alertes en direct : nouvelles demandes partenaires & prestations à valider */}
+              {(adminPole === 'urgent' || adminPole === 'all') && (() => {
                 const pendingPartnerRequestsCount = allProviders.filter(
                   (p) => p.verificationStatus === 'pending'
                 ).length;
@@ -2111,48 +2363,82 @@ export function WorkspacesAdminView({
                 );
               })()}
 
-              {/* 10.5 Real Factual Milestones ("Jalons réels" — zero invented goal numbers) */}
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 tabular-nums">
-                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                  <span className="text-xs text-slate-500 block">Établissements tiers (CI)</span>
-                  <strong className="font-mono text-2xl font-bold">
-                    {
-                      mergedAllServices.filter(
-                        (x) =>
-                          (x.countryCode || 'CI') === 'CI' &&
-                          x.providerId !== 'dir-amaro-services' &&
-                          x.dataOrigin !== 'demo_test' &&
-                          x.status === 'published'
-                      ).length
-                    }
-                  </strong>
-                </div>
-                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                  <span className="text-xs text-slate-500 block">Partenaires AMARO</span>
-                  <strong className="font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400">
-                    {verifiedPartnersCount}
-                  </strong>
-                </div>
-                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                  <span className="text-xs text-slate-500 block">Prestataires inscrits</span>
-                  <strong className="font-mono text-2xl font-bold">{allProviders.length}</strong>
-                </div>
-                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                  <span className="text-xs text-slate-500 block">Dossiers suivis</span>
-                  <strong className="font-mono text-2xl font-bold">{allFolders.length}</strong>
-                </div>
-                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                  <span className="text-xs text-slate-500 block">Réservations réelles</span>
-                  <strong className="font-mono text-2xl font-bold">{allReservations.length}</strong>
-                </div>
-                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                  <span className="text-xs text-slate-500 block">Avis vérifiés publiés</span>
-                  <strong className="font-mono text-2xl font-bold">{approvedReviewsCount}</strong>
-                </div>
-              </div>
+              {(adminPole === 'finance' || adminPole === 'all') && (
+                <>
+                  {/* Diagnostic Passerelle Paiements Automatisés (Priorité 4) */}
+                  <section className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                        Encaissement Automatisé &amp; Reçus Signés
+                      </p>
+                      <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                        {gatewayDiag?.configured
+                          ? `Passerelle active : ${gatewayDiag.provider.toUpperCase()}`
+                          : 'Mode Mobile Money Manuel Actif (Passerelle en ligne non configurée)'}
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        {gatewayDiag?.configured
+                          ? gatewayDiag.webhookSecretConfigured
+                            ? 'Webhook HMAC vérifié côté serveur. Les paiements confirmés débloquent automatiquement le reçu électronique.'
+                            : 'Secret webhook non renseigné côté serveur : ajoutez PAYMENT_GATEWAY_WEBHOOK_SECRET pour activer la validation automatique.'
+                          : 'Renseignez PAYMENT_GATEWAY_PROVIDER, PAYMENT_GATEWAY_API_KEY et PAYMENT_GATEWAY_WEBHOOK_SECRET côté serveur pour activer Paystack, CinetPay, FedaPay ou Stripe.'}
+                      </p>
+                    </div>
+                    <span
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 ${
+                        gatewayDiag?.configured && gatewayDiag.webhookSecretConfigured
+                          ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+                      }`}
+                    >
+                      {gatewayDiag?.configured && gatewayDiag.webhookSecretConfigured
+                        ? 'En ligne · Webhook actif'
+                        : 'Repli Mobile Money actif'}
+                    </span>
+                  </section>
 
-              {/* Tableau de Bord Financier Journalier AMARO (Mission Rémunération & Réservations) */}
-              <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-5">
+                  {/* 10.5 Real Factual Milestones ("Jalons réels" — zero invented goal numbers) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 tabular-nums">
+                    <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                      <span className="text-xs text-slate-500 block">Établissements tiers (CI)</span>
+                      <strong className="font-mono text-2xl font-bold">
+                        {
+                          mergedAllServices.filter(
+                            (x) =>
+                              (x.countryCode || 'CI') === 'CI' &&
+                              x.providerId !== 'dir-amaro-services' &&
+                              x.dataOrigin !== 'demo_test' &&
+                              x.status === 'published'
+                          ).length
+                        }
+                      </strong>
+                    </div>
+                    <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                      <span className="text-xs text-slate-500 block">Partenaires AMARO</span>
+                      <strong className="font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                        {verifiedPartnersCount}
+                      </strong>
+                    </div>
+                    <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                      <span className="text-xs text-slate-500 block">Prestataires inscrits</span>
+                      <strong className="font-mono text-2xl font-bold">{allProviders.length}</strong>
+                    </div>
+                    <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                      <span className="text-xs text-slate-500 block">Dossiers suivis</span>
+                      <strong className="font-mono text-2xl font-bold">{allFolders.length}</strong>
+                    </div>
+                    <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                      <span className="text-xs text-slate-500 block">Réservations réelles</span>
+                      <strong className="font-mono text-2xl font-bold">{allReservations.length}</strong>
+                    </div>
+                    <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                      <span className="text-xs text-slate-500 block">Avis vérifiés publiés</span>
+                      <strong className="font-mono text-2xl font-bold">{approvedReviewsCount}</strong>
+                    </div>
+                  </div>
+
+                  {/* Tableau de Bord Financier Journalier AMARO (Mission Rémunération & Réservations) */}
+                  <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-0.5">
                     <span className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
@@ -2369,13 +2655,26 @@ export function WorkspacesAdminView({
                     <p>
                       {missingAdminRequiredFields.join(' · ')}. Complétez ces champs dans le formulaire ci-dessous (les clients ne voient jamais cet avertissement).
                     </p>
-                  </div>
+              </div>
                 )}
               </div>
+                </>
+              )}
 
               {/* BLOC 2 & LOT 1: Dossier Fees Queue + Notifications & Deadlines Control */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <section className="lg:col-span-6 p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
+              {(adminPole === 'urgent' ||
+                adminPole === 'finance' ||
+                adminPole === 'comms' ||
+                adminPole === 'all') && (
+              <div
+                className={
+                  adminPole === 'all'
+                    ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                    : 'space-y-6'
+                }
+              >
+                {(adminPole === 'urgent' || adminPole === 'finance' || adminPole === 'all') && (
+                <section className={`${adminPole === 'all' ? 'lg:col-span-6 ' : ''}p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4`}>
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-display text-lg font-bold">
                       Frais de dossier &amp; Remboursements manuels ({feeQueueFolders.length})
@@ -2446,9 +2745,11 @@ export function WorkspacesAdminView({
                     </div>
                   )}
                 </section>
+                )}
 
                 {/* Lot 1.1 & 1.2: Unified Notification Layer Status + On-Demand Deadlines */}
-                <section className="lg:col-span-6 p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
+                {(adminPole === 'comms' || adminPole === 'all') && (
+                <section className={`${adminPole === 'all' ? 'lg:col-span-6 ' : ''}p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-display text-lg font-bold">
                       Canaux de Notification &amp; Délais de Réponse (Lot 1)
@@ -2476,6 +2777,22 @@ export function WorkspacesAdminView({
                     {(['in_app', 'email', 'sms', 'whatsapp'] as const).map((ch) => {
                       const info = notifChannels[ch];
                       const active = ch === 'in_app' || info?.configured;
+                      const modeLabel =
+                        ch === 'in_app'
+                          ? 'Temps réel'
+                          : info?.providerMode === 'brevo_api'
+                          ? 'Brevo API'
+                          : info?.providerMode === 'resend_api'
+                          ? 'Resend API'
+                          : info?.providerMode === 'twilio_api'
+                          ? 'Twilio SMS'
+                          : info?.providerMode === 'meta_cloud_api'
+                          ? 'Meta Cloud API'
+                          : info?.providerMode === 'https_webhook'
+                          ? 'Webhook HTTPS'
+                          : info?.providerMode === 'custom_hook'
+                          ? 'Connecteur actif'
+                          : 'Non configuré';
                       return (
                         <div
                           key={ch}
@@ -2483,18 +2800,67 @@ export function WorkspacesAdminView({
                         >
                           <span className="block font-bold uppercase">{ch}</span>
                           <span
-                            className={
+                            className={`block ${
                               active
                                 ? 'text-emerald-700 dark:text-emerald-400'
                                 : 'text-amber-700 dark:text-amber-400'
-                            }
+                            }`}
                           >
                             {active ? 'Actif' : 'Non configuré'}
+                          </span>
+                          <span className="block text-[10px] text-slate-500 mt-0.5">
+                            {modeLabel}
                           </span>
                         </div>
                       );
                     })}
                   </div>
+
+                  {/* Admin Quick External Channel Test */}
+                  <form
+                    onSubmit={(e) => void handleTestNotificationChannel(e)}
+                    className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      Tester un canal externe en direct
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={testNotifChannel}
+                        onChange={(e) =>
+                          setTestNotifChannel(e.target.value as 'email' | 'sms' | 'whatsapp')
+                        }
+                        className="min-h-[40px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      >
+                        <option value="email">E-mail</option>
+                        <option value="sms">SMS</option>
+                        <option value="whatsapp">WhatsApp</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={testNotifDest}
+                        onChange={(e) => setTestNotifDest(e.target.value)}
+                        placeholder={
+                          testNotifChannel === 'email'
+                            ? 'destinataire@exemple.com'
+                            : '+2250700000000'
+                        }
+                        className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                      <button
+                        type="submit"
+                        disabled={testingNotif || !testNotifDest.trim()}
+                        className="min-h-[40px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-teal-500 dark:text-slate-950 rounded-lg disabled:opacity-50"
+                      >
+                        {testingNotif ? 'Envoi...' : 'Envoyer un test'}
+                      </button>
+                    </div>
+                    {testNotifResult && (
+                      <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                        {testNotifResult}
+                      </p>
+                    )}
+                  </form>
 
                   {deadlineSummary && (
                     <p className="p-2.5 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 rounded-xl text-xs text-teal-900 dark:text-teal-200">
@@ -2502,33 +2868,101 @@ export function WorkspacesAdminView({
                     </p>
                   )}
 
-                  <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto">
                     {loadingNotifIssues ? (
                       <p className="text-xs text-slate-500">Chargement du journal des canaux...</p>
-                    ) : notifIssues.length === 0 ? (
+                    ) : (recentNotifDispatches.length > 0 ? recentNotifDispatches : notifIssues).length === 0 ? (
                       <p className="text-xs text-slate-500">
-                        Aucune notification en échec ou sur canal non configuré enregistrée.
+                        Aucune trace d’envoi multi-canal enregistrée pour le moment.
                       </p>
                     ) : (
-                      notifIssues.slice(0, 12).map((n) => (
-                        <div
-                          key={n.id}
-                          className="p-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs flex justify-between gap-2"
-                        >
-                          <span>
-                            <strong className="uppercase">[{n.channel}]</strong> {n.title}
-                          </span>
-                          <span className="font-mono text-amber-700 dark:text-amber-400 shrink-0">
-                            {n.status}
-                          </span>
-                        </div>
-                      ))
+                      (recentNotifDispatches.length > 0 ? recentNotifDispatches : notifIssues)
+                        .slice(0, 15)
+                        .map((n) => {
+                          const canRetry =
+                            n.channel !== 'in_app' &&
+                            (n.status === 'failed' ||
+                              n.status === 'channel_unconfigured' ||
+                              n.status === 'created');
+                          const linkedFolder = n.folderId
+                            ? allFolders.find((f) => f.id === n.folderId)
+                            : undefined;
+                          const linkedRes = n.reservationId
+                            ? allReservations.find((r) => r.id === n.reservationId)
+                            : undefined;
+                          const rawPhone =
+                            linkedFolder?.dossierPayerPhone ||
+                            (linkedRes
+                              ? mergedAllServices.find((s) => s.id === linkedRes.serviceId)
+                                  ?.contactWhatsapp ||
+                                mergedAllServices.find((s) => s.id === linkedRes.serviceId)
+                                  ?.contactPhone
+                              : '') ||
+                            '';
+                          const waDigits = rawPhone.replace(/[^0-9]/g, '');
+                          const waBody = `AMARO.VOYAGE — ${n.title}\n${n.summary || ''}`.trim();
+                          const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(
+                            waBody
+                          )}`;
+                          return (
+                            <div
+                              key={n.id}
+                              className="p-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate">
+                                  <strong className="uppercase">[{n.channel}]</strong> {n.title}
+                                </p>
+                                {n.summary && (
+                                  <p className="text-[11px] text-slate-500 truncate">{n.summary}</p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <span
+                                  className={`font-mono ${
+                                    n.status === 'sent'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : n.status === 'failed'
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {n.status}
+                                </span>
+                                {canRetry && (
+                                  <>
+                                    <a
+                                      href={waHref}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-200 rounded-md border border-emerald-300 dark:border-emerald-800"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                      <span>Envoyer par WhatsApp</span>
+                                    </a>
+                                    <button
+                                      type="button"
+                                      disabled={retryingDispatchId === n.id}
+                                      onClick={() => void handleRetryNotificationDispatch(n.id)}
+                                      className="px-2 py-1 text-[11px] font-semibold bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 rounded-md border border-amber-300 dark:border-amber-800"
+                                    >
+                                      {retryingDispatchId === n.id ? '...' : 'Relancer'}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
                     )}
                   </div>
                 </section>
+                )}
               </div>
+              )}
 
               {/* Extended System Settings BJ (Single Unified Save Handler) */}
+              {(adminPole === 'governance' || adminPole === 'all') && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -2542,6 +2976,8 @@ export function WorkspacesAdminView({
                       taxPercent: Math.max(0, Math.min(100, taxPct)),
                       dossierFeeXof: Math.max(0, dossierFeeXof),
                       providerResponseHours: providerRespHours,
+                      minAdvanceHours: Math.max(0, Math.round(minAdvanceHours)),
+                      dossierFeeDeadlineHours: Math.max(1, Math.round(dossierFeeDeadlineHours)),
                       maxVisitsCityChangeDay: maxVisitsChange,
                       maxVisitsSameCityDay: maxVisitsSame,
                       localContributionPercent: localContribPct,
@@ -2611,13 +3047,12 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         Circuit A — Pourcentage (%)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
                         max={100}
-                        step="0.5"
+                        step={0.1}
                         value={amaroFeePercent}
-                        onChange={(e) => setAmaroFeePercent(Number(e.target.value))}
+                        onValueChange={(v) => setAmaroFeePercent(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Défaut propriétaire : 6 %</span>
@@ -2627,12 +3062,10 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         Circuit A — Montant fixe (FCFA)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
-                        step="100"
                         value={amaroFeeFixed}
-                        onChange={(e) => setAmaroFeeFixed(Number(e.target.value))}
+                        onValueChange={(v) => setAmaroFeeFixed(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Défaut propriétaire : 500 FCFA</span>
@@ -2642,12 +3075,10 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         Circuit A — Plafond max (FCFA)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
-                        step="500"
                         value={amaroFeeCap}
-                        onChange={(e) => setAmaroFeeCap(Number(e.target.value))}
+                        onValueChange={(v) => setAmaroFeeCap(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Défaut propriétaire : 4 000 FCFA</span>
@@ -2657,12 +3088,10 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         Circuit A — Arrondi sup. (FCFA)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={1}
-                        step="50"
                         value={amaroFeeRounding}
-                        onChange={(e) => setAmaroFeeRounding(Number(e.target.value))}
+                        onValueChange={(v) => setAmaroFeeRounding(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Défaut : 100 FCFA supérieur</span>
@@ -2674,13 +3103,12 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         Circuit B — Commission partenaire (%)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
                         max={100}
-                        step="0.5"
+                        step={0.1}
                         value={partnerMarginPct}
-                        onChange={(e) => setPartnerMarginPct(Number(e.target.value))}
+                        onValueChange={(v) => setPartnerMarginPct(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Reversée en arrière-plan (10%)</span>
@@ -2690,13 +3118,12 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         TVA réservée à l'État (%)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
                         max={100}
-                        step="0.5"
+                        step={0.1}
                         value={tvaRate}
-                        onChange={(e) => setTvaRate(Number(e.target.value))}
+                        onValueChange={(v) => setTvaRate(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Actuellement 0% (non assujetti)</span>
@@ -2706,11 +3133,10 @@ export function WorkspacesAdminView({
                       <label className="block text-xs mb-1 font-medium">
                         Frais de dossier réservation (FCFA)
                       </label>
-                      <input
-                        type="number"
+                      <NumericField
                         min={0}
                         value={dossierFeeXof}
-                        onChange={(e) => setDossierFeeXof(Number(e.target.value))}
+                        onValueChange={(v) => setDossierFeeXof(v)}
                         className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
                       />
                       <span className="text-xs text-slate-400">Déductible du total final (20 000 FCFA)</span>
@@ -2719,15 +3145,36 @@ export function WorkspacesAdminView({
                 </div>
 
                 {/* Bloc 2: Logistique & Règles de visite */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                  <div>
+                    <label className="block text-xs mb-1">Délai min avant départ (h)</label>
+                    <NumericField
+                      min={0}
+                      max={720}
+                      value={minAdvanceHours}
+                      onValueChange={(v) => setMinAdvanceHours(v)}
+                      className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    />
+                    <span className="text-xs text-slate-400">Défaut : 72 h (sinon URGENT)</span>
+                  </div>
+                  <div>
+                    <label className="block text-xs mb-1">Expiration frais non payés (h)</label>
+                    <NumericField
+                      min={1}
+                      max={336}
+                      value={dossierFeeDeadlineHours}
+                      onValueChange={(v) => setDossierFeeDeadlineHours(v)}
+                      className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    />
+                    <span className="text-xs text-slate-400">Défaut : 48 h</span>
+                  </div>
                   <div>
                     <label className="block text-xs mb-1">Délai réponse défaut (h)</label>
-                    <input
-                      type="number"
+                    <NumericField
                       min={2}
                       max={168}
                       value={providerRespHours}
-                      onChange={(e) => setProviderRespHours(Number(e.target.value))}
+                      onValueChange={(v) => setProviderRespHours(v)}
                       className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
                   </div>
@@ -2735,24 +3182,22 @@ export function WorkspacesAdminView({
                     <label className="block text-xs mb-1">
                       Visites max (changement ville)
                     </label>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       max={6}
                       value={maxVisitsChange}
-                      onChange={(e) => setMaxVisitsChange(Number(e.target.value))}
+                      onValueChange={(v) => setMaxVisitsChange(v)}
                       className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
                     <span className="text-xs text-slate-400">Défaut : 1 visite</span>
                   </div>
                   <div>
                     <label className="block text-xs mb-1">Visites max (même ville)</label>
-                    <input
-                      type="number"
+                    <NumericField
                       min={1}
                       max={6}
                       value={maxVisitsSame}
-                      onChange={(e) => setMaxVisitsSame(Number(e.target.value))}
+                      onValueChange={(v) => setMaxVisitsSame(v)}
                       className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
                     <span className="text-xs text-slate-400">Défaut : 2 visites</span>
@@ -2761,13 +3206,12 @@ export function WorkspacesAdminView({
                     <label className="block text-xs mb-1">
                       Contribution locale (%, 0 = désactivée)
                     </label>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       max={20}
-                      step="0.5"
+                      step={0.1}
                       value={localContribPct}
-                      onChange={(e) => setLocalContribPct(Number(e.target.value))}
+                      onValueChange={(v) => setLocalContribPct(v)}
                       className="w-full min-h-[44px] px-3 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
                   </div>
@@ -2969,8 +3413,10 @@ export function WorkspacesAdminView({
                     : 'Enregistrer les paramètres de la plateforme'}
                 </button>
               </form>
+              )}
 
               {/* C2.3: Simulateur en lecture seule des frais de service Amaro */}
+              {(adminPole === 'finance' || adminPole === 'all') && (
               <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3038,8 +3484,11 @@ export function WorkspacesAdminView({
                   Note : L'affichage au voyageur indique toujours la transparence stricte : « Prix prestataire : X + Frais de service Amaro : Y = Total : Z ». Le mot « Taxes » seul n'est jamais employé (réservé à l'État).
                 </p>
               </section>
+              )}
 
               {/* Tableau de Gestion Multi-Pays & Modification en Lot du Catalogue (Admin uniquement) */}
+              {(adminPole === 'catalogue' || adminPole === 'all') && (
+                <>
               <section className="p-5 sm:p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -3684,11 +4133,10 @@ export function WorkspacesAdminView({
                       placeholder="Adresse / Quartier vérifiable"
                       className="sm:col-span-2 min-h-[44px] px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={admPrice}
-                      onChange={(e) => setAdmPrice(Number(e.target.value))}
+                      onValueChange={(v) => setAdmPrice(v)}
                       placeholder="Tarif"
                       className="min-h-[44px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
@@ -3715,28 +4163,25 @@ export function WorkspacesAdminView({
                         </option>
                       ))}
                     </select>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={admDuration}
-                      onChange={(e) => setAdmDuration(Number(e.target.value))}
+                      onValueChange={(v) => setAdmDuration(v)}
                       placeholder="Durée min"
                       className="min-h-[44px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
-                    <input
-                      type="number"
+                    <NumericField
                       min={1}
                       value={admCapacity}
-                      onChange={(e) => setAdmCapacity(Number(e.target.value))}
+                      onValueChange={(v) => setAdmCapacity(v)}
                       placeholder="Capacité"
                       className="min-h-[44px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
-                    <input
-                      type="number"
+                    <NumericField
                       min={2}
                       max={168}
                       value={admRespHours}
-                      onChange={(e) => setAdmRespHours(Number(e.target.value))}
+                      onValueChange={(v) => setAdmRespHours(v)}
                       placeholder="Délai réponse (h)"
                       className="min-h-[44px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
@@ -3828,10 +4273,20 @@ export function WorkspacesAdminView({
                   </button>
                 </form>
               </section>
+                </>
+              )}
 
               {/* Demandes de partenaires + Prestations partenaires à valider + Rattachement sans doublon */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-7 p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-5">
+              {(adminPole === 'urgent' || adminPole === 'governance' || adminPole === 'all') && (
+              <div
+                className={
+                  adminPole === 'all'
+                    ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                    : 'space-y-6'
+                }
+              >
+                {(adminPole === 'urgent' || adminPole === 'all') && (
+                <div className={`${adminPole === 'all' ? 'lg:col-span-7 ' : ''}p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-5`}>
                   <div className="space-y-1">
                     <h3 className="font-display text-lg font-bold">
                       Demandes de partenaires ({allProviders.length})
@@ -4250,9 +4705,11 @@ export function WorkspacesAdminView({
                     );
                   })()}
                 </div>
+                )}
 
                 {/* Multi-Admin Governance (7.1) & Account Blocking (Bloc 2) */}
-                <div className="lg:col-span-5 p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
+                {(adminPole === 'governance' || adminPole === 'all') && (
+                <div className={`${adminPole === 'all' ? 'lg:col-span-5 ' : ''}p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4`}>
                   <div className="space-y-2">
                     <div className="flex items-center gap-2 text-xs text-slate-500">
                       <Users className="w-4 h-4" />
@@ -4353,10 +4810,20 @@ export function WorkspacesAdminView({
                     </div>
                   </div>
                 </div>
+                )}
               </div>
+              )}
 
               {/* Manual Concierge Reservations (with Circuit A Coordination Helper!) & Reviews/Cultural Moderation */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {(adminPole === 'urgent' || adminPole === 'comms' || adminPole === 'all') && (
+              <div
+                className={
+                  adminPole === 'all'
+                    ? 'grid grid-cols-1 lg:grid-cols-2 gap-6'
+                    : 'space-y-6'
+                }
+              >
+                {(adminPole === 'urgent' || adminPole === 'all') && (
                 <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
                   <h3 className="font-display text-lg font-bold">
                     Coordination Circuit A / Circuit B &amp; Règlements ({allReservations.length})
@@ -4368,172 +4835,297 @@ export function WorkspacesAdminView({
                     <p className="text-xs text-slate-500">Aucune réservation enregistrée.</p>
                   ) : (
                     <div className="space-y-3 max-h-[620px] overflow-y-auto pr-1">
-                      {allReservations.map((r) => {
-                        const isCircuitA =
-                          r.circuitType === 'circuit_a_directory' ||
-                          r.providerOwnerId === 'manual_concierge';
-                        const catItem = mergedAllServices.find((x) => x.id === r.serviceId);
-                        const chosenLines = parseSelectedOffersJson(r.selectedOffersJson);
-                        const requestedUnits = Math.max(
-                          1,
-                          r.requestedUnitsTotal ||
-                            chosenLines.reduce((sum, l) => sum + Math.max(1, l.quantity), 0) ||
-                            1
-                        );
-                        const partialDraft =
-                          adminPartialUnitsByRes[r.id] ?? Math.max(1, requestedUnits - 1);
-                        const offersTextForMsg =
-                          chosenLines.length > 0
-                            ? ` · Offres : ${chosenLines
-                                .map((l) => `${l.quantity}x ${l.offerName}`)
-                                .join(', ')}`
-                            : '';
-                        const readyMessage = `Bonjour ${r.serviceTitle}, nous coordonnons via AMARO.VOYAGE une demande client pour le ${r.scheduledDate}${r.checkOutDate ? ` au ${r.checkOutDate}` : ''} à ${r.scheduledTime} (${r.participants} personne(s)${offersTextForMsg}). Pourriez-vous nous confirmer votre disponibilité réelle et votre tarif ? Merci.`;
-                        const cleanPhone = catItem?.contactPhone
-                          ? catItem.contactPhone.replace(/[^0-9]/g, '')
-                          : '';
-                        return (
-                          <div
-                            key={r.id}
-                            className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="font-bold">{r.serviceTitle}</div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-xs">
-                                  {isCircuitA ? 'Circuit A · Répertoire' : 'Circuit B · Partenaire'}
-                                </span>
-                                {isCircuitA ? (
-                                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-mono text-xs font-semibold">
-                                    Frais Amaro : {(r.amaroFee !== undefined ? r.amaroFee : calculateCircuitAFee(Number(r.providerPrice || 0))).toLocaleString('fr-FR')} FCFA
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300 font-mono text-xs font-semibold">
-                                    Commission Amaro (10%) : {Math.round(Number(r.providerPrice || 0) * 0.1).toLocaleString('fr-FR')} FCFA
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <div className="font-mono text-slate-500 tabular-nums">
-                              {r.scheduledDate}
-                              {r.checkOutDate ? ` → ${r.checkOutDate}` : ''} {r.scheduledTime} ·{' '}
-                              {r.totalAmount} {r.currency}
-                              {r.hasPriceToVerify ? ' (Estimation)' : ''} · {r.status} /{' '}
-                              {r.paymentStatus}
-                              {r.coordinationStatus && <> · Coord: {r.coordinationStatus}</>}
-                            </div>
-                            {(r.paymentStatus === 'initiated' ||
-                              r.paymentStatus === 'pending' ||
-                              Boolean(r.clientTxRef)) && (
-                              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200">
-                                <strong>Paiement client déclaré (à valider) :</strong>{' '}
-                                {r.paymentMethodDeclared || 'Mobile Money'}{' '}
-                                {r.clientTxRef ? (
-                                  <>
-                                    · Réf. transaction :{' '}
-                                    <span className="font-mono font-bold">{r.clientTxRef}</span>
-                                  </>
-                                ) : null}
-                              </div>
-                            )}
-                            {(r.payNowAmount !== undefined || r.payOnSiteAmount !== undefined || r.restaurantCautionXof) && (
-                              <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
-                                {r.payNowAmount !== undefined && (
-                                  <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-900 dark:bg-teal-950/50 dark:text-teal-200 border border-teal-200 dark:border-teal-900">
-                                    À payer maintenant : {r.payNowAmount.toLocaleString('fr-FR')} FCFA
-                                  </span>
-                                )}
-                                {r.payOnSiteAmount !== undefined && r.payOnSiteAmount > 0 && (
-                                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
-                                    À payer sur place : {r.payOnSiteAmount.toLocaleString('fr-FR')} FCFA
-                                  </span>
-                                )}
-                                {Boolean(r.restaurantCautionXof) && (
-                                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200 border border-amber-200 dark:border-amber-900">
-                                    Caution restaurant : {r.restaurantCautionXof!.toLocaleString('fr-FR')} FCFA
-                                  </span>
-                                )}
-                                {r.refundStatus === 'automatic_refund_initiated' && (
-                                  <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 dark:bg-rose-950 dark:text-rose-200 font-sans font-semibold">
-                                    Délai 2h dépassé · Remboursement automatique initié
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                            {chosenLines.length > 0 && (
-                              <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                                Offres demandées :{' '}
-                                {chosenLines
-                                  .map((l) => `${l.quantity} × ${l.offerName} (${l.priceUnit})`)
-                                  .join(' · ')}
-                              </div>
-                            )}
-                            {r.isPartialAcceptance && (
-                              <div className="text-xs font-semibold text-teal-800 dark:text-teal-300 tabular-nums">
-                                Confirmation partielle enregistrée : {r.acceptedUnitsTotal}/
-                                {r.requestedUnitsTotal} unité(s) confirmée(s).
-                              </div>
-                            )}
-                            {r.adminNotifyProviderTask === 'pending_inform_cancellation' && (
-                              <p className="text-amber-800 dark:text-amber-300 font-semibold">
-                                À faire : informer manuellement cet établissement de l’annulation du dossier.
-                              </p>
-                            )}
-
-                            {/* Bloc 1 Circuit A Admin Coordination Assistant */}
-                            {isCircuitA && r.status === 'pending_provider' && (
-                              <div className="p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg space-y-2">
-                                <p className="text-xs text-slate-600 dark:text-slate-400">
-                                  Contact recensé :{' '}
-                                  <strong className="font-mono">
-                                    {catItem?.contactPhone || 'À compléter sur la fiche'}
-                                  </strong>
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      void navigator.clipboard?.writeText(readyMessage);
-                                      onNotify('Message de coordination copié dans le presse-papiers.');
-                                    }}
-                                    className="min-h-[44px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 dark:bg-slate-800 rounded font-semibold"
-                                  >
-                                    <Copy className="w-3 h-3" />
-                                    <span>Copier le message</span>
-                                  </button>
-                                  {cleanPhone && (
-                                    <a
-                                      href={`https://wa.me/${cleanPhone}?text=${encodeURIComponent(
-                                        readyMessage
-                                      )}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="min-h-[44px] inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-900 rounded font-semibold"
-                                    >
-                                      <ExternalLink className="w-3 h-3" />
-                                      <span>Ouvrir WhatsApp</span>
-                                    </a>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void onDispatchReservationAction({
-                                        reservationId: r.id,
-                                        action: 'admin_confirm_contacted',
-                                        dispatchChannel: 'manual_concierge',
-                                      })
-                                    }
-                                    className="min-h-[44px] px-2.5 py-1 bg-amber-300 text-slate-950 rounded font-semibold"
-                                  >
-                                    J’ai contacté l’établissement
-                                  </button>
+                      {(() => {
+                        const nowMs = Date.now();
+                        const folderMap = new Map(allFolders.map((f) => [f.id, f]));
+                        const getUrgencyRank = (res: ReservationDoc): number => {
+                          const isTerminal = ['confirmed', 'cancelled', 'rejected', 'refunded'].includes(
+                            res.status
+                          );
+                          if (isTerminal) return 4;
+                          const overdueResp =
+                            res.status === 'pending_provider' &&
+                            Boolean(res.responseDeadlineAt) &&
+                            Date.parse(res.responseDeadlineAt!) < nowMs;
+                          const overdueBal =
+                            (res.status === 'accepted' || res.status === 'awaiting_payment') &&
+                            res.paymentStatus !== 'succeeded' &&
+                            Boolean(res.balanceDeadlineAt) &&
+                            Date.parse(res.balanceDeadlineAt!) < nowMs;
+                          if (overdueResp || overdueBal) return 0;
+                          const linkedF = folderMap.get(res.folderId);
+                          const scheduledMs = Date.parse(`${res.scheduledDate}T${res.scheduledTime || '10:00'}:00Z`);
+                          const soonThresholdMs = Math.max(24, minAdvanceHours) * 3600 * 1000;
+                          const withinAdvanceWindow =
+                            Number.isFinite(scheduledMs) && scheduledMs - nowMs <= soonThresholdMs;
+                          if (res.isUrgent || linkedF?.isUrgent || withinAdvanceWindow) return 1;
+                          if (
+                            res.status === 'pending_provider' &&
+                            (res.coordinationStatus === 'to_contact' || !res.coordinationStatus)
+                          ) {
+                            return 2;
+                          }
+                          return 3;
+                        };
+                        return [...allReservations]
+                          .sort((a, b) => {
+                            const ra = getUrgencyRank(a);
+                            const rb = getUrgencyRank(b);
+                            if (ra !== rb) return ra - rb;
+                            return (a.scheduledDate || '').localeCompare(b.scheduledDate || '');
+                          })
+                          .map((r) => {
+                            const isCircuitA =
+                              r.circuitType === 'circuit_a_directory' ||
+                              r.providerOwnerId === 'manual_concierge';
+                            const linkedFolder = folderMap.get(r.folderId);
+                            const isOverdue = getUrgencyRank(r) === 0;
+                            const isUrgentItem =
+                              Boolean(r.isUrgent || linkedFolder?.isUrgent) || getUrgencyRank(r) === 1;
+                            const catItem = mergedAllServices.find((x) => x.id === r.serviceId);
+                            const chosenLines = parseSelectedOffersJson(r.selectedOffersJson);
+                            const requestedUnits = Math.max(
+                              1,
+                              r.requestedUnitsTotal ||
+                                chosenLines.reduce((sum, l) => sum + Math.max(1, l.quantity), 0) ||
+                                1
+                            );
+                            const partialDraft =
+                              adminPartialUnitsByRes[r.id] ?? Math.max(1, requestedUnits - 1);
+                            const offersTextForMsg =
+                              chosenLines.length > 0
+                                ? ` · Offres : ${chosenLines
+                                    .map((l) => `${l.quantity}x ${l.offerName}`)
+                                    .join(', ')}`
+                                : '';
+                            const readyMessage = `Bonjour ${r.serviceTitle}, nous coordonnons via AMARO.VOYAGE une demande client pour le ${r.scheduledDate}${r.checkOutDate ? ` au ${r.checkOutDate}` : ''} à ${r.scheduledTime} (${r.participants} personne(s)${offersTextForMsg}). Pourriez-vous nous confirmer votre disponibilité réelle et votre tarif ? Merci.`;
+                            const cleanPhone = (catItem?.contactWhatsapp || catItem?.contactPhone || '').replace(
+                              /[^0-9]/g,
+                              ''
+                            );
+                            const cleanClientPhone = (linkedFolder?.dossierPayerPhone || '').replace(
+                              /[^0-9]/g,
+                              ''
+                            );
+                            const clientMessage = `Bonjour, ici l’équipe AMARO.VOYAGE au sujet de votre réservation « ${r.serviceTitle} » prévue le ${r.scheduledDate} à ${r.scheduledTime}.`;
+                            return (
+                              <div
+                                key={r.id}
+                                className={`p-3.5 border rounded-xl space-y-2 text-xs ${
+                                  isOverdue
+                                    ? 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-300 dark:border-rose-800'
+                                    : isUrgentItem
+                                    ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800'
+                                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="font-bold flex flex-wrap items-center gap-1.5">
+                                    <span>{r.serviceTitle}</span>
+                                    {isOverdue && (
+                                      <span className="px-2 py-0.5 rounded bg-rose-700 text-white font-mono text-[10px] font-bold">
+                                        EN RETARD
+                                      </span>
+                                    )}
+                                    {!isOverdue && isUrgentItem && (
+                                      <span className="px-2 py-0.5 rounded bg-amber-600 text-white font-mono text-[10px] font-bold">
+                                        URGENT (&lt; {minAdvanceHours}h)
+                                      </span>
+                                    )}
+                                    {r.availabilityStatus === 'a_confirmer' && (
+                                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-200 border border-amber-300 dark:border-amber-800 font-semibold text-[10px]">
+                                        À CONFIRMER
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-xs">
+                                      {isCircuitA ? 'Circuit A · Répertoire' : 'Circuit B · Partenaire'}
+                                    </span>
+                                    {isCircuitA ? (
+                                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-mono text-xs font-semibold">
+                                        Frais Amaro : {(r.amaroFee !== undefined ? r.amaroFee : calculateCircuitAFee(Number(r.providerPrice || 0))).toLocaleString('fr-FR')} FCFA
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300 font-mono text-xs font-semibold">
+                                        Commission Amaro (10%) : {Math.round(Number(r.providerPrice || 0) * 0.1).toLocaleString('fr-FR')} FCFA
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            )}
+                                <div className="font-mono text-slate-500 tabular-nums">
+                                  {r.scheduledDate}
+                                  {r.checkOutDate ? ` → ${r.checkOutDate}` : ''} {r.scheduledTime} ·{' '}
+                                  {r.totalAmount} {r.currency}
+                                  {r.hasPriceToVerify ? ' (Estimation)' : ''} · {r.status} /{' '}
+                                  {r.paymentStatus}
+                                  {r.coordinationStatus && <> · Coord: {r.coordinationStatus}</>}
+                                  {(linkedFolder?.arrivalFlightTime || linkedFolder?.returnFlightTime) && (
+                                    <>
+                                      {' '}
+                                      · Vols : arr. {linkedFolder.arrivalFlightTime || '--'} / ret.{' '}
+                                      {linkedFolder.returnFlightTime || '--'}
+                                    </>
+                                  )}
+                                </div>
+                                {(r.paymentStatus === 'initiated' ||
+                                  r.paymentStatus === 'pending' ||
+                                  Boolean(r.clientTxRef)) && (
+                                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200">
+                                    <strong>Paiement client déclaré (à valider) :</strong>{' '}
+                                    {r.paymentMethodDeclared || 'Mobile Money'}{' '}
+                                    {r.clientTxRef ? (
+                                      <>
+                                        · Réf. transaction :{' '}
+                                        <span className="font-mono font-bold">{r.clientTxRef}</span>
+                                      </>
+                                    ) : null}
+                                  </div>
+                                )}
+                                {(r.payNowAmount !== undefined || r.payOnSiteAmount !== undefined || r.restaurantCautionXof) && (
+                                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
+                                    {r.payNowAmount !== undefined && (
+                                      <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-900 dark:bg-teal-950/50 dark:text-teal-200 border border-teal-200 dark:border-teal-900">
+                                        À payer maintenant : {r.payNowAmount.toLocaleString('fr-FR')} FCFA
+                                      </span>
+                                    )}
+                                    {r.payOnSiteAmount !== undefined && r.payOnSiteAmount > 0 && (
+                                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                                        À payer sur place : {r.payOnSiteAmount.toLocaleString('fr-FR')} FCFA
+                                      </span>
+                                    )}
+                                    {Boolean(r.restaurantCautionXof) && (
+                                      <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200 border border-amber-200 dark:border-amber-900">
+                                        Caution restaurant : {r.restaurantCautionXof!.toLocaleString('fr-FR')} FCFA
+                                      </span>
+                                    )}
+                                    {r.refundStatus === 'automatic_refund_initiated' && (
+                                      <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 dark:bg-rose-950 dark:text-rose-200 font-sans font-semibold">
+                                        Délai 2h dépassé · Remboursement automatique initié
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {chosenLines.length > 0 && (
+                                  <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                                    Offres demandées :{' '}
+                                    {chosenLines
+                                      .map((l) => `${l.quantity} × ${l.offerName} (${l.priceUnit})`)
+                                      .join(' · ')}
+                                  </div>
+                                )}
+                                {r.isPartialAcceptance && (
+                                  <div className="text-xs font-semibold text-teal-800 dark:text-teal-300 tabular-nums">
+                                    Confirmation partielle enregistrée : {r.acceptedUnitsTotal}/
+                                    {r.requestedUnitsTotal} unité(s) confirmée(s).
+                                  </div>
+                                )}
+                                {r.adminNotifyProviderTask === 'pending_inform_cancellation' && (
+                                  <p className="text-amber-800 dark:text-amber-300 font-semibold">
+                                    À faire : informer manuellement cet établissement de l’annulation du dossier.
+                                  </p>
+                                )}
+
+                                {/* Pre-filled WhatsApp contacts (Client & Provider) */}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <a
+                                    href={`https://wa.me/${cleanClientPhone}?text=${encodeURIComponent(
+                                      clientMessage
+                                    )}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 bg-teal-100 text-teal-950 dark:bg-teal-950 dark:text-teal-200 border border-teal-300 dark:border-teal-800 rounded font-semibold"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    <span>WhatsApp Client</span>
+                                  </a>
+                                  <a
+                                    href={`https://wa.me/${cleanPhone}?text=${encodeURIComponent(
+                                      readyMessage
+                                    )}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-950 dark:bg-emerald-950 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 rounded font-semibold"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    <span>WhatsApp Prestataire</span>
+                                  </a>
+                                </div>
+
+                                {/* Bloc 1 Circuit A Admin Coordination Assistant */}
+                                {isCircuitA && r.status === 'pending_provider' && (
+                                  <div className="p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg space-y-2">
+                                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                                      Contact recensé :{' '}
+                                      <strong className="font-mono">
+                                        {catItem?.contactPhone || 'À compléter sur la fiche'}
+                                      </strong>
+                                    </p>
+                                    <div className="flex flex-wrap gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void navigator.clipboard?.writeText(readyMessage);
+                                          onNotify('Message de coordination copié dans le presse-papiers.');
+                                        }}
+                                        className="min-h-[44px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 dark:bg-slate-800 rounded font-semibold"
+                                      >
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copier le message</span>
+                                      </button>
+                                      {cleanPhone && (
+                                        <a
+                                          href={`https://wa.me/${cleanPhone}?text=${encodeURIComponent(
+                                            readyMessage
+                                          )}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="min-h-[44px] inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-900 rounded font-semibold"
+                                        >
+                                          <ExternalLink className="w-3 h-3" />
+                                          <span>Ouvrir WhatsApp</span>
+                                        </a>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void onDispatchReservationAction({
+                                            reservationId: r.id,
+                                            action: 'admin_confirm_contacted',
+                                            dispatchChannel: 'manual_concierge',
+                                          })
+                                        }
+                                        className="min-h-[44px] px-2.5 py-1 bg-amber-300 text-slate-950 rounded font-semibold"
+                                      >
+                                        J’ai contacté l’établissement
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
 
                             <div className="flex flex-wrap items-center gap-2">
-                              {r.status === 'pending_provider' && (
+                              {r.status === 'pending_provider' && (() => {
+                                const confirmedPriceValue =
+                                  confirmedPriceByRes[r.id] ?? Number(r.providerPrice || 0);
+                                return (
                                 <>
+                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                      Tarif confirmé (FCFA) :
+                                    </span>
+                                    <NumericField
+                                      min={0}
+                                      value={confirmedPriceValue}
+                                      onValueChange={(v) =>
+                                        setConfirmedPriceByRes((prev) => ({
+                                          ...prev,
+                                          [r.id]: v,
+                                        }))
+                                      }
+                                      aria-label="Tarif confirmé par le prestataire"
+                                      className="w-24 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono tabular-nums text-xs"
+                                    />
+                                  </div>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -4543,10 +5135,16 @@ export function WorkspacesAdminView({
                                               reservationId: r.id,
                                               action: 'admin_record_coordination_result',
                                               outcomeKind: 'confirmed_available',
+                                              ...(confirmedPriceValue > 0
+                                                ? { confirmedProviderPrice: confirmedPriceValue }
+                                                : {}),
                                             }
                                           : {
                                               reservationId: r.id,
                                               action: 'provider_accept',
+                                              ...(confirmedPriceValue > 0
+                                                ? { confirmedProviderPrice: confirmedPriceValue }
+                                                : {}),
                                             }
                                       )
                                     }
@@ -4557,21 +5155,14 @@ export function WorkspacesAdminView({
 
                                   {requestedUnits > 1 && (
                                     <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                                      <input
-                                        type="number"
+                                      <NumericField
                                         min={1}
                                         max={requestedUnits - 1}
                                         value={partialDraft}
-                                        onChange={(e) =>
+                                        onValueChange={(v) =>
                                           setAdminPartialUnitsByRes((prev) => ({
                                             ...prev,
-                                            [r.id]: Math.max(
-                                              1,
-                                              Math.min(
-                                                requestedUnits - 1,
-                                                Number(e.target.value) || 1
-                                              )
-                                            ),
+                                            [r.id]: v,
                                           }))
                                         }
                                         className="w-12 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono tabular-nums"
@@ -4589,11 +5180,17 @@ export function WorkspacesAdminView({
                                                   action: 'admin_record_coordination_result',
                                                   outcomeKind: 'confirmed_available',
                                                   acceptedUnits: partialDraft,
+                                                  ...(confirmedPriceValue > 0
+                                                    ? { confirmedProviderPrice: confirmedPriceValue }
+                                                    : {}),
                                                 }
                                               : {
                                                   reservationId: r.id,
                                                   action: 'provider_partial_accept',
                                                   acceptedUnits: partialDraft,
+                                                  ...(confirmedPriceValue > 0
+                                                    ? { confirmedProviderPrice: confirmedPriceValue }
+                                                    : {}),
                                                 }
                                           )
                                         }
@@ -4625,7 +5222,8 @@ export function WorkspacesAdminView({
                                     Indisponible (alternatives)
                                   </button>
                                 </>
-                              )}
+                                );
+                              })()}
                               {r.paymentStatus !== 'succeeded' && (
                                 <button
                                   type="button"
@@ -4690,12 +5288,15 @@ export function WorkspacesAdminView({
                             </div>
                           </div>
                         );
-                      })}
+                      });
+                      })()}
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* Reviews Moderation (6.3), Private Thank-Yous (9.4), Cultural Stories & Audit */}
+                {(adminPole === 'comms' || adminPole === 'all') && (
                 <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
                   <h3 className="font-display text-lg font-bold">
                     Avis Fin de Séjour ({allReviews.length}), Remerciements ({allThankYous.length}) &amp; Récits ({allStories.length})
@@ -4777,6 +5378,48 @@ export function WorkspacesAdminView({
                     </div>
                   )}
 
+                  {allCommunityPosts.length > 0 && onAdminModerateCommunityPost && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <p className="text-xs font-semibold text-slate-500">
+                        Carnets publics partagés par les voyageurs ({allCommunityPosts.length})
+                      </p>
+                      {allCommunityPosts.map((cp) => (
+                        <div
+                          key={cp.id}
+                          className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1.5 text-xs"
+                        >
+                          <div className="flex flex-wrap justify-between gap-2">
+                            <strong>
+                              {cp.title} — {cp.authorName} ({cp.cityId})
+                            </strong>
+                            <span className="uppercase font-mono text-xs">
+                              {cp.revoked ? 'RÉVOQUÉ PAR AUTEUR' : cp.moderationStatus}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-400">{cp.content}</p>
+                          {!cp.revoked && (
+                            <div className="flex gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => void onAdminModerateCommunityPost(cp.id, 'approved')}
+                                className="min-h-[44px] px-2.5 py-1 font-semibold text-white bg-emerald-700 rounded"
+                              >
+                                Approuver
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onAdminModerateCommunityPost(cp.id, 'rejected')}
+                                className="min-h-[44px] px-2.5 py-1 font-semibold text-red-700 bg-red-100 rounded"
+                              >
+                                Refuser
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {allStories.map((s) => (
                     <div
                       key={s.id}
@@ -4817,10 +5460,12 @@ export function WorkspacesAdminView({
                     </div>
                   ))}
                 </div>
+                )}
               </div>
+              )}
 
               {/* BLOC 8, 6.1, 6.2, 9.5, 10.5: Editable Legal, Convention & Institutional Pages */}
-              {onAdminSavePlatformContent && (
+              {(adminPole === 'governance' || adminPole === 'all') && onAdminSavePlatformContent && (
                 <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -5807,6 +6452,40 @@ export function WorkspacesAdminView({
                 className="min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-rose-700 hover:bg-rose-800 text-white"
               >
                 Confirmer la suppression
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {isAdmin && noShowConfirmReservationId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+              Signaler une non-présentation (No-Show)
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Confirmer le signalement de non-présentation (No-Show) pour cette réservation ? La caution sera conservée. Si le client atteint 2 no-shows, son compte sera automatiquement bloqué.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={submittingNoShow}
+                onClick={() => setNoShowConfirmReservationId(null)}
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={submittingNoShow}
+                onClick={() => void confirmReportNoShow()}
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-rose-700 hover:bg-rose-800 text-white disabled:opacity-50"
+              >
+                {submittingNoShow ? 'Enregistrement...' : 'Confirmer le No-Show'}
               </button>
             </div>
           </div>

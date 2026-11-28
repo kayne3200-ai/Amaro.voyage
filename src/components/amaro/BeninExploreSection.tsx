@@ -6,7 +6,8 @@ import {
   BENIN_GENERAL_PROFILE,
   BENIN_THEMATIC_CIRCUITS,
 } from '../../data/beninEncyclopedia';
-import { COUNTRIES_REGISTRY, EDITORIAL_IMAGES } from '../../data/amaroRegistry';
+import { EDITORIAL_IMAGES } from '../../data/editorialMedia';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import { DEFAULT_EMERGENCY_NUMBERS_BJ } from '../../data/amaroGovernanceDefaults';
 
 interface BeninExploreSectionProps {
@@ -30,7 +31,9 @@ export function BeninExploreSection({
     useState<NationalityProfile>('international');
   const [failedImg, setFailedImg] = useState<Record<string, boolean>>({});
 
-  const beninCities = COUNTRIES_REGISTRY[0].cities;
+  const countriesRegistry = useCountriesRegistry('BJ');
+  const beninCities =
+    countriesRegistry.find((c) => c.code === 'BJ')?.cities || countriesRegistry[0]?.cities || [];
 
   const galleryKeys = [
     { key: 'monument_amazone_cotonou', cityId: 'cotonou', title: 'Cotonou — Monument Amazone & Marina' },

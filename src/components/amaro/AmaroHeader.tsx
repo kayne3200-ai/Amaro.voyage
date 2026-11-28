@@ -10,10 +10,12 @@ import {
   Bell,
   BellOff,
   Building2,
+  Search,
 } from 'lucide-react';
 import type { SupportedLocale } from '../../types/amaro';
-import { COUNTRIES_REGISTRY } from '../../data/amaroRegistry';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import type { CountryOperationalState } from '../../data/unCountries';
+import { PWAInstallButton } from './PWAControls';
 
 export type MainTab =
   | 'explorer'
@@ -46,6 +48,8 @@ interface AmaroHeaderProps {
   onSmartJourneyCta?: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
+  onOpenGlobalSearch?: () => void;
+  onOpenNotifications?: () => void;
 }
 
 export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
@@ -61,11 +65,14 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
   onToggleMuteNonEssential,
   onSignIn,
   onSignOut,
+  onOpenGlobalSearch,
+  onOpenNotifications,
 }) => {
+  const countriesRegistry = useCountriesRegistry(selectedCountryCode);
   const currentCountry =
-    COUNTRIES_REGISTRY.find((c) => c.code === selectedCountryCode) ||
-    COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-    COUNTRIES_REGISTRY[0];
+    countriesRegistry.find((c) => c.code === selectedCountryCode) ||
+    countriesRegistry.find((c) => c.code === 'CI') ||
+    countriesRegistry[0];
   const countryName = locale === 'fr' ? currentCountry.nameFr : currentCountry.nameEn;
 
   const navItems: Array<{
@@ -176,8 +183,44 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
             })}
           </nav>
 
-          {/* Right Auth & Notification Controls */}
+          {/* Right Search, Auth & Notification Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenGlobalSearch && (
+              <button
+                type="button"
+                onClick={onOpenGlobalSearch}
+                title={
+                  locale === 'fr'
+                    ? 'Rechercher une prestation'
+                    : 'Search services'
+                }
+                aria-label={
+                  locale === 'fr'
+                    ? 'Rechercher parmi toutes les prestations'
+                    : 'Search all services'
+                }
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 hover:text-amber-200 transition-colors"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+            )}
+            <PWAInstallButton locale={locale} />
+            {isSignedIn && onOpenNotifications && (
+              <button
+                type="button"
+                onClick={onOpenNotifications}
+                title="Ouvrir mes notifications AMARO"
+                aria-label={`Notifications AMARO (${unreadNotifications} non lue(s))`}
+                className="relative min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg text-xs border bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-100 transition-colors"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadNotifications > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold flex items-center justify-center leading-none">
+                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  </span>
+                )}
+              </button>
+            )}
             {isSignedIn && onToggleMuteNonEssential && (
               <button
                 type="button"

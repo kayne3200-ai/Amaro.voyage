@@ -9,6 +9,7 @@ import type {
 
 export interface PilotZoneDefinition {
   id: PilotZoneId;
+  countryCode: 'CI' | 'BJ';
   name: string;
   department: string;
   prioritySummary: string;
@@ -16,9 +17,73 @@ export interface PilotZoneDefinition {
   transportFocus: string;
 }
 
+export const PILOT_CI_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
+  {
+    id: 'abidjan',
+    countryCode: 'CI',
+    name: 'Abidjan',
+    department: 'Lagunes (District Autonome)',
+    prioritySummary:
+      'Priorité aux hôtels d’affaires et de séjour (Cocody, Plateau, Marcory Zone 4, Port-Bouët), résidences meublées vérifiées et transporteurs/VTC aéroport FHB.',
+    accommodationFocus:
+      'Palaces, boutique-hôtels de Cocody & Plateau, hôtels d’aéroport à Port-Bouët et appart-hôtels de standing.',
+    transportFocus:
+      'Transferts Aéroport Félix-Houphouët-Boigny, berlines avec chauffeur, agences VTC agréées et navettes interurbaines.',
+  },
+  {
+    id: 'grand-bassam',
+    countryCode: 'CI',
+    name: 'Grand-Bassam',
+    department: 'Sud-Comoé',
+    prioritySummary:
+      'Priorité aux hôtels côtiers du Quartier France et de la route d’Assinie, maisons patrimoniales et navettes depuis Abidjan.',
+    accommodationFocus:
+      'Hôtels en bord d’océan, auberges de charme UNESCO au Quartier France et résidences balnéaires.',
+    transportFocus:
+      'Liaisons Abidjan–Grand-Bassam, véhicules climatisés pour circuits patrimoniaux et excursions Sud-Comoé.',
+  },
+  {
+    id: 'assinie',
+    countryCode: 'CI',
+    name: 'Assinie-Mafia',
+    department: 'Sud-Comoé',
+    prioritySummary:
+      'Priorité aux resorts lagunaires, écolodges entre lagune Aby et océan Atlantique, et transferts routiers + pinasses privées.',
+    accommodationFocus:
+      'Écolodges de standing, villas lagunaires, hôtels-club du Km 1 à la Passe d’Assinie.',
+    transportFocus:
+      'Transferts SUV Abidjan–Assinie avec chauffeur et coordination débarcadère / navette lagunaire.',
+  },
+  {
+    id: 'yamoussoukro',
+    countryCode: 'CI',
+    name: 'Yamoussoukro',
+    department: 'Bélier (District Autonome)',
+    prioritySummary:
+      'Priorité aux hôtels de congrès et d’étape proche de la Basilique Notre-Dame de la Paix et aux véhicules longue distance.',
+    accommodationFocus:
+      'Hôtels de séminaire, résidences de standing et auberges d’étape vers le Centre et le Nord.',
+    transportFocus:
+      'Transferts autoroutiers Abidjan–Yamoussoukro et circuits régionaux vers Bouaké ou Korhogo.',
+  },
+  {
+    id: 'san-pedro',
+    countryCode: 'CI',
+    name: 'San-Pédro',
+    department: 'Bas-Sassandra',
+    prioritySummary:
+      'Priorité aux hôtels balnéaires et d’affaires côtiers (Balmer, Monogaga) et véhicules adaptés à la route du Sud-Ouest et au Parc National de Taï.',
+    accommodationFocus:
+      'Hôtels face à l’océan, écolodges côtiers (vers Grand-Béréby) et hébergements d’affaires portuaires.',
+    transportFocus:
+      '4x4 avec chauffeur pour excursions Monogaga / Parc de Taï et liaisons aéroport de San-Pédro.',
+  },
+] as const;
+
 export const PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
   {
     id: 'cotonou',
+    countryCode: 'BJ',
     name: 'Cotonou',
     department: 'Littoral',
     prioritySummary:
@@ -30,6 +95,7 @@ export const PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
   },
   {
     id: 'ouidah',
+    countryCode: 'BJ',
     name: 'Ouidah',
     department: 'Atlantique',
     prioritySummary:
@@ -41,6 +107,7 @@ export const PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
   },
   {
     id: 'abomey',
+    countryCode: 'BJ',
     name: 'Abomey',
     department: 'Zou',
     prioritySummary:
@@ -52,6 +119,7 @@ export const PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
   },
   {
     id: 'grand-popo',
+    countryCode: 'BJ',
     name: 'Grand-Popo',
     department: 'Mono',
     prioritySummary:
@@ -63,6 +131,7 @@ export const PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
   },
   {
     id: 'natitingou',
+    countryCode: 'BJ',
     name: 'Natitingou',
     department: 'Atacora',
     prioritySummary:
@@ -73,6 +142,19 @@ export const PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
       'Véhicules tout-terrain 4x4 avec chauffeurs expérimentés sur pistes du Nord, liaisons longues distances et safaris.',
   },
 ] as const;
+
+export const ALL_PILOT_PRIORITY_ZONES: readonly PilotZoneDefinition[] = [
+  ...PILOT_CI_PRIORITY_ZONES,
+  ...PILOT_PRIORITY_ZONES,
+];
+
+export function getPilotZonesForCountry(countryCode: 'CI' | 'BJ'): readonly PilotZoneDefinition[] {
+  return countryCode === 'BJ' ? PILOT_PRIORITY_ZONES : PILOT_CI_PRIORITY_ZONES;
+}
+
+export function getPilotZoneCountry(zoneId: string): 'CI' | 'BJ' {
+  return PILOT_CI_PRIORITY_ZONES.some((z) => z.id === zoneId) ? 'CI' : 'BJ';
+}
 
 export const PILOT_CONVENTION_STATUSES: ReadonlyArray<{
   id: PilotConventionStatus;
@@ -117,7 +199,7 @@ export const ACTIVATION_LEVEL_LABELS: Readonly<
   directory_only: {
     shortLabel: 'Annuaire référencé (non conventionné)',
     publicNotice:
-      'Établissement réel identifié dans le répertoire public du Bénin (non conventionné à ce stade). Demande traitée manuellement par la conciergerie AMARO.',
+      'Établissement réel identifié dans le répertoire public vérifié (non conventionné à ce stade). Demande traitée manuellement par la conciergerie AMARO.',
     bookingBehavior:
       'Demande de vérification manuelle par la conciergerie AMARO — aucun débit automatique.',
   },
@@ -173,6 +255,7 @@ export type ProspectionTemplateId =
   | 'checklist_activation';
 
 export interface ProspectionTemplateParams {
+  countryCode?: 'CI' | 'BJ';
   businessName: string;
   category: PilotPartnerCategory;
   cityName: string;
@@ -195,7 +278,7 @@ export const PROSPECTION_KIT_CATALOGUE: ReadonlyArray<{
   },
   {
     id: 'presentation_pilote',
-    title: '02. Présentation du programme pilote Bénin (5 zones)',
+    title: '02. Présentation du programme pilote (5 zones prioritaires)',
     purpose: 'Fonctionnement concret des Niveaux A, B et C sans promesse chiffrée fictive.',
   },
   {
@@ -254,13 +337,37 @@ export function generateProspectionDocument(
       : 'Transport touristique & Mobilité (Location de véhicules / Chauffeur professionnel)';
   const todayFr = new Date().toLocaleDateString('fr-FR');
 
+  const isCi =
+    p.countryCode === 'CI' ||
+    ['abidjan', 'grand-bassam', 'assinie', 'yamoussoukro', 'san-pedro'].some((z) =>
+      p.cityName.toLowerCase().includes(z.split('-')[0])
+    );
+  const countryLabel = isCi ? 'Côte d’Ivoire' : 'Bénin';
+  const republicLabel = isCi ? 'République de Côte d’Ivoire' : 'République du Bénin';
+  const inCountryLabel = isCi ? 'en Côte d’Ivoire' : 'au Bénin';
+  const zonesAxis = isCi
+    ? 'Abidjan · Grand-Bassam · Assinie-Mafia · Yamoussoukro · San-Pédro'
+    : 'Cotonou · Ouidah · Abomey · Grand-Popo · Natitingou';
+  const zonesDashAxis = isCi
+    ? 'Abidjan – Grand-Bassam – Assinie-Mafia – Yamoussoukro – San-Pédro'
+    : 'Cotonou – Ouidah – Abomey – Grand-Popo – Natitingou';
+  const taxIdLabel = isCi ? 'RCCM / Compte Contribuable (DGI)' : 'RCCM / IFU';
+  const taxDetailLine = isCi
+    ? `[ ] 1. Extrait du Registre du Commerce et du Crédit Mobilier (RCCM) en Côte d’Ivoire.\n[ ] 2. Attestation de Compte Contribuable (DGI Côte d’Ivoire).`
+    : `[ ] 1. Extrait du Registre du Commerce et du Crédit Mobilier (RCCM) au Bénin.\n[ ] 2. Attestation d’Identifiant Fiscal Unique (IFU).`;
+  const dataLawText = isCi
+    ? `Les données personnelles des voyageurs et, lorsqu’exigés par la réglementation, leurs justificatifs d’identité ne sont transmis au Prestataire Pilote qu’avec l’accord explicite du client, par canal sécurisé et aux seules fins d’exécution de la réservation concernée. Le Prestataire Pilote s’interdit toute conservation excessive, copie publique ou cession à des tiers, conformément à la Loi n° 2013-450 relative à la protection des données à caractère personnel en Côte d’Ivoire (ARTCI).`
+    : `Les données personnelles des voyageurs et, lorsqu’exigés par la réglementation, leurs justificatifs d’identité ne sont transmis au Prestataire Pilote qu’avec l’accord explicite du client, par canal sécurisé et aux seules fins d’exécution de la réservation concernée. Le Prestataire Pilote s’interdit toute conservation excessive, copie publique ou cession à des tiers, conformément au Code du Numérique en République du Bénin (Loi n° 2017-20, APDP).`;
+  const airportLabel = isCi ? 'Félix-Houphouët-Boigny (Abidjan)' : 'Cardinal Bernardin Gantin (Cotonou)';
+  const outCityRateLabel = isCi ? 'Hors Abidjan / Intérieur' : 'Hors Cotonou / Nord';
+
   switch (templateId) {
     case 'presentation_amaro':
       return `FICHE DE PRÉSENTATION — AMARO.VOYAGE
 Date d’édition : ${todayFr}
 
 1. QUI SOMMES-NOUS ?
-AMARO.VOYAGE est une plateforme numérique dédiée à la découverte culturelle et à l’organisation structurée de séjours au Bénin. Elle réunit dans un Dossier de Voyage unique l’itinéraire jour par jour, le suivi budgétaire transparent en Franc CFA (XOF — parité fixe officielle BCEAO), un Carnet de Voyage Électronique et la mise en relation encadrée avec des établissements vérifiés.
+AMARO.VOYAGE est une plateforme numérique dédiée à la découverte culturelle et à l’organisation structurée de séjours ${inCountryLabel}. Elle réunit dans un Dossier de Voyage unique l’itinéraire jour par jour, le suivi budgétaire transparent en Franc CFA (XOF — parité fixe officielle BCEAO), un Carnet de Voyage Électronique et la mise en relation encadrée avec des établissements vérifiés.
 
 2. NOTRE ENGAGEMENT DE TRANSPARENCE
 - Séparation stricte entre l’annuaire public documenté et les partenaires officiellement conventionnés.
@@ -275,13 +382,13 @@ AMARO.VOYAGE est une plateforme numérique dédiée à la découverte culturelle
   • Niveau C : Réservation instantanée uniquement sur un contingent d’unités (chambres ou véhicules) que vous avez expressément confirmé.`;
 
     case 'presentation_pilote':
-      return `PROGRAMME PARTENAIRES PILOTES — RÉPUBLIQUE DU BÉNIN
-Zones prioritaires : Cotonou · Ouidah · Abomey · Grand-Popo · Natitingou
+      return `PROGRAMME PARTENAIRES PILOTES — ${republicLabel.toUpperCase()}
+Zones prioritaires : ${zonesAxis}
 Établissement pressenti : ${partnerLabel} (${p.cityName})
 Catégorie : ${catLabel}
 
 1. OBJECTIF DU PROGRAMME PILOTE
-Constituer un premier réseau d’hôtels, de résidences meublées et de transporteurs professionnels disposant d’interlocuteurs identifiés, de tarifs vérifiés et de modalités de réservation fiables pour les voyageurs séjournant au Bénin.
+Constituer un premier réseau d’hôtels, de résidences meublées et de transporteurs professionnels disposant d’interlocuteurs identifiés, de tarifs vérifiés et de modalités de réservation fiables pour les voyageurs séjournant ${inCountryLabel}.
 
 2. ENGAGEMENT D’HONNÊTETÉ COMMERCIALE
 Dans le cadre de cette phase pilote de lancement, AMARO.VOYAGE ne formule aucune promesse chiffrée artificielle de volume de clientèle ou de chiffre d’affaires garanti. L’adhésion au programme pilote ne comporte aucun frais fixe d’inscription : toute commission éventuelle (repère de travail : ${p.commissionPercent} %) ne s’applique qu’aux prestations réellement confirmées et exécutées selon la convention signée.
@@ -292,16 +399,16 @@ Dans le cadre de cette phase pilote de lancement, AMARO.VOYAGE ne formule aucune
 - Niveau C (Réservation instantanée sur stock confirmé) : Ouvert exclusivement si vous souhaitez dédier un nombre précis de chambres ou de véhicules sur une période donnée avec mise à jour régulière.`;
 
     case 'courrier_partenariat':
-      return `AMARO.VOYAGE — Pôle Partenariats & Conventionnement Bénin
+      return `AMARO.VOYAGE — Pôle Partenariats & Conventionnement ${countryLabel}
 À l’attention de : ${partnerLabel}
-Adresse : ${p.businessAddress || p.cityName + ', République du Bénin'}
+Adresse : ${p.businessAddress || `${p.cityName}, ${republicLabel}`}
 Le ${todayFr}
 
 Objet : Proposition d’intégration au réseau des Partenaires Pilotes AMARO.VOYAGE (${p.cityName})
 
 ${contactGreeting},
 
-Nous développons actuellement AMARO.VOYAGE, plateforme dédiée à la préparation rigoureuse de séjours touristiques et professionnels au Bénin, articulée autour de cinq pôles prioritaires : Cotonou, Ouidah, Abomey, Grand-Popo et Natitingou.
+Nous développons actuellement AMARO.VOYAGE, plateforme dédiée à la préparation rigoureuse de séjours touristiques et professionnels ${inCountryLabel}, articulée autour de cinq pôles prioritaires : ${zonesAxis}.
 
 À ce titre, votre établissement « ${partnerLabel} » à ${p.cityName} retient particulièrement notre attention dans la catégorie « ${catLabel} ».
 
@@ -318,7 +425,7 @@ L’Équipe Partenariats Pilotes — AMARO.VOYAGE`;
 
     case 'message_whatsapp':
       return `Bonjour ${p.contactName.trim() ? p.contactName.trim() : `à l’équipe de ${partnerLabel}`},
-Je vous contacte de la part d’AMARO.VOYAGE (plateforme d’organisation de séjours au Bénin). Nous mettons en place notre premier réseau pilote d’établissements conventionnés sur ${p.cityName} (${p.category === 'accommodation' ? 'hébergement' : 'transport touristique & professionnel'}).
+Je vous contacte de la part d’AMARO.VOYAGE (plateforme d’organisation de séjours ${inCountryLabel}). Nous mettons en place notre premier réseau pilote d’établissements conventionnés sur ${p.cityName} (${p.category === 'accommodation' ? 'hébergement' : 'transport touristique & professionnel'}).
 Seriez-vous disponible cette semaine pour un échange de 10 minutes afin de vous transmettre notre fiche de présentation et voir comment référencer vos offres vérifiées sans aucun frais fixe ?
 Bien cordialement,
 Pôle Partenariats — AMARO.VOYAGE`;
@@ -328,7 +435,7 @@ Pôle Partenariats — AMARO.VOYAGE`;
 
 ${contactGreeting},
 
-Dans le cadre du déploiement du programme pilote d’AMARO.VOYAGE sur l’axe Cotonou – Ouidah – Abomey – Grand-Popo – Natitingou, nous souhaitons proposer aux voyageurs nationaux et internationaux des prestations d’${p.category === 'accommodation' ? 'hébergement' : 'accompagnement et de transport'} vérifiées, transparentes et coordonnées.
+Dans le cadre du déploiement du programme pilote d’AMARO.VOYAGE sur l’axe ${zonesDashAxis}, nous souhaitons proposer aux voyageurs nationaux et internationaux des prestations d’${p.category === 'accommodation' ? 'hébergement' : 'accompagnement et de transport'} vérifiées, transparentes et coordonnées.
 
 L’inscription au programme pilote est sans frais fixes d’entrée et vous laisse le contrôle complet de vos disponibilités (validation manuelle de chaque demande sous ${p.responseDelayHours}h ou contingent dédié selon votre convenance).
 
@@ -340,12 +447,12 @@ Pôle Conventionnement Pilote — AMARO.VOYAGE`;
 
     case 'fiche_collecte':
       if (p.category === 'accommodation') {
-        return `FICHE DE COLLECTE TECHNIQUE — HÉBERGEMENT PILOTE
+        return `FICHE DE COLLECTE TECHNIQUE — HÉBERGEMENT PILOTE (${countryLabel.toUpperCase()})
 Établissement : ${partnerLabel} · Ville : ${p.cityName}
 Date de relevé : ${todayFr}
 
 1. IDENTIFICATION & CONTACT OPÉRATIONNEL
-- Dénomination légale & RCCM / IFU : ....................................................
+- Dénomination légale & ${taxIdLabel} : ....................................................
 - Adresse exacte & Quartier : ${p.businessAddress || '....................................................'}
 - Nom & fonction du responsable réservations : ${p.contactName || '....................................'}
 - Téléphone / WhatsApp de réception des demandes : .......................................
@@ -368,12 +475,12 @@ Pour chaque type d’unité, préciser :
 - Pénalité en cas d’annulation tardive ou non-présentation : .............................
 - Stock pilote éventuel confirmé pour Niveau C (dates & nb d’unités) : ...................`;
       }
-      return `FICHE DE COLLECTE TECHNIQUE — TRANSPORTEUR / LOUEUR PILOTE
+      return `FICHE DE COLLECTE TECHNIQUE — TRANSPORTEUR / LOUEUR PILOTE (${countryLabel.toUpperCase()})
 Entreprise : ${partnerLabel} · Base : ${p.cityName}
 Date de relevé : ${todayFr}
 
 1. IDENTIFICATION & CONTACT OPÉRATIONNEL
-- Dénomination légale & RCCM / IFU : ....................................................
+- Dénomination légale & ${taxIdLabel} : ....................................................
 - Adresse de l’agence / parc : ${p.businessAddress || '....................................................'}
 - Responsable d’exploitation : ${p.contactName || '....................................................'}
 - Téléphone d’astreinte / régulation : ...................................................
@@ -384,21 +491,21 @@ Pour chaque catégorie de véhicule réellement exploité :
 [ ] Véhicule 1 (Type, marque, modèle, année indicative) : .................................
     Places passagers : ... | Capacité bagages : ... | Climatisation : [ ] Oui [ ] Non
     Formule : [ ] Avec chauffeur professionnel  [ ] Sans chauffeur
-    Zones desservies (ex. Cotonou, Ouidah, Abomey, Grand-Popo, Natitingou) : ..............
+    Zones desservies (${zonesAxis}) : ..............
     Carburant : [ ] Inclus (forfait transfert)  [ ] À la charge du client (location jour)
-    Tarif journalier intra-urbain : .......... XOF | Hors Cotonou / Nord : .......... XOF
-    Forfait transfert aéroport Cotonou : .......... XOF
+    Tarif journalier intra-urbain : .......... XOF | ${outCityRateLabel} : .......... XOF
+    Forfait transfert aéroport ${airportLabel} : .......... XOF
 
 3. ASSURANCES, SÉCURITÉ & CONDITIONS D’ANNULATION
 - Assurance transport / RC circulation en cours de validité jusqu’au : ...................
-- Langues parlées par les chauffeurs : [ ] Français [ ] Anglais [ ] Fon [ ] Autre : ......
+- Langues parlées par les chauffeurs : [ ] Français [ ] Anglais [ ] Autre : ..............
 - Pièce exigée (permis si sans chauffeur / pièce d’identité) : ...........................
 - Délai d’annulation sans frais & conditions de report : .................................
 - Disponibilités fermes éventuelles (Niveau C) & date d’expiration : .....................`;
 
     case 'grille_negociation':
       return `GRILLE INTERNE DE NÉGOCIATION COMMERCIALE (USAGE INTERNE ADMIN — CONFIDENTIEL)
-Partenaire ciblé : ${partnerLabel} (${p.cityName} — ${catLabel})
+Partenaire ciblé : ${partnerLabel} (${p.cityName}, ${countryLabel} — ${catLabel})
 
 1. POSITIONNEMENT TARIFAIRE
 - Parité tarifaire demandée : Le tarif affiché au voyageur sur AMARO.VOYAGE ne doit pas excéder le tarif public direct de l’établissement à prestations équivalentes.
@@ -413,12 +520,11 @@ Partenaire ciblé : ${partnerLabel} (${p.cityName} — ${catLabel})
 - Encaissement sur place par l’établissement (avec relevé mensuel de commission AMARO) OU encaissement centralisé dès ouverture de la passerelle agréée avec reversement sous X jours ouvrés après exécution de la prestation.`;
 
     case 'liste_documents':
-      return `LISTE DES DOCUMENTS REQUIS POUR LE CONVENTIONNEMENT PILOTE
+      return `LISTE DES DOCUMENTS REQUIS POUR LE CONVENTIONNEMENT PILOTE (${countryLabel.toUpperCase()})
 Établissement : ${partnerLabel} (${p.cityName})
 
 PIÈCES COMMUNES OBLIGATOIRES :
-[ ] 1. Extrait du Registre du Commerce et du Crédit Mobilier (RCCM) au Bénin.
-[ ] 2. Attestation d’Identifiant Fiscal Unique (IFU).
+${taxDetailLine}
 [ ] 3. Coordonnées bancaires professionnelles (RIB) ou compte Mobile Money Entreprise au nom de la structure.
 [ ] 4. Grille tarifaire datée et signée + conditions d’annulation applicables.
 [ ] 5. Photographies réelles dont l’établissement détient les droits d’exploitation.
@@ -435,19 +541,19 @@ ${
 RÈGLE DE CONFIDENTIALITÉ : Ces pièces justificatives sont conservées exclusivement dans le dossier administratif confidentiel et ne sont jamais publiées en accès public.`;
 
     case 'modele_convention':
-      return `PROJET DE CONVENTION DE PARTENARIAT COMMERCIAL PILOTE
+      return `PROJET DE CONVENTION DE PARTENARIAT COMMERCIAL PILOTE (${countryLabel.toUpperCase()})
 (Catégorie : ${catLabel})
 
 AVERTISSEMENT JURIDIQUE IMPORTANT :
-Le présent document constitue un modèle préparatoire de travail établi pour structurer le conventionnement pilote d’AMARO.VOYAGE. Il doit impérativement être relu, adapté et validé par un juriste ou avocat habilité en droit positif de la République du Bénin et droit commercial OHADA avant toute signature engageante. Aucune signature électronique ou pré-remplie n’est simulée par le système.
+Le présent document constitue un modèle préparatoire de travail établi pour structurer le conventionnement pilote d’AMARO.VOYAGE. Il doit impérativement être relu, adapté et validé par un juriste ou avocat habilité en droit positif de la ${republicLabel} et droit commercial OHADA avant toute signature engageante. Aucune signature électronique ou pré-remplie n’est simulée par le système.
 
 ENTRE LES SOUSSIGNÉS :
 1. AMARO.VOYAGE, représentée par [Nom et qualité du représentant habilité], immatriculation [À compléter], siège social [À compléter], ci-après dénommée « AMARO.VOYAGE » ;
 ET
-2. ${partnerLabel}, forme juridique [À compléter], RCCM n° [À compléter], IFU n° [À compléter], sise à ${p.businessAddress || p.cityName + ', République du Bénin'}, représentée par ${p.contactName || '[Nom et fonction du signataire habilité]'}, ci-après dénommée « Le Prestataire Pilote ».
+2. ${partnerLabel}, forme juridique [À compléter], ${taxIdLabel} n° [À compléter], sise à ${p.businessAddress || `${p.cityName}, ${republicLabel}`}, représentée par ${p.contactName || '[Nom et fonction du signataire habilité]'}, ci-après dénommée « Le Prestataire Pilote ».
 
 ARTICLE 1 — IDENTIFICATION DES PARTIES
-Les parties déclarent exercer légalement leurs activités respectives et disposer de l’ensemble des autorisations administratives et assurances requises en République du Bénin.
+Les parties déclarent exercer légalement leurs activités respectives et disposer de l’ensemble des autorisations administratives et assurances requises en ${republicLabel}.
 
 ARTICLE 2 — OBJET DE LA CONVENTION
 La présente convention définit les conditions dans lesquelles AMARO.VOYAGE référence et commercialise auprès de ses utilisateurs les prestations vérifiées du Prestataire Pilote situées ou opérées à ${p.cityName}.
@@ -482,8 +588,8 @@ ARTICLE 11 — OBLIGATIONS D’EXACTITUDE DES INFORMATIONS & OBLIGATIONS RÉCIPR
 11.1. Obligations du Prestataire Pilote : fournir des descriptions, tarifs et disponibilités sincères ; délivrer la prestation réservée sans surfacturation au client ; maintenir ses assurances et agréments à jour.
 11.2. Obligations d’AMARO.VOYAGE : restituer fidèlement les caractéristiques et conditions du Prestataire ; transmettre avec exactitude les demandes et confirmations ; ne jamais activer de réservation instantanée sans stock expressément confirmé.
 
-ARTICLE 12 — PROTECTION DES DONNÉES PERSONNELLES ET JUSTIFICATIFS D’IDENTITÉ (APDP BÉNIN)
-Les données personnelles des voyageurs et, lorsqu’exigés par la réglementation, leurs justificatifs d’identité ne sont transmis au Prestataire Pilote qu’avec l’accord explicite du client, par canal sécurisé et aux seules fins d’exécution de la réservation concernée. Le Prestataire Pilote s’interdit toute conservation excessive, copie publique ou cession à des tiers, conformément au Code du Numérique en République du Bénin (Loi n° 2017-20).
+ARTICLE 12 — PROTECTION DES DONNÉES PERSONNELLES ET JUSTIFICATIFS D’IDENTITÉ
+${dataLawText}
 
 ARTICLE 13 — QUALITÉ DE SERVICE ET GESTION DES INCIDENTS
 En cas d’imprévu technique affectant l’unité réservée, le Prestataire Pilote informe immédiatement AMARO.VOYAGE et propose à ses frais une solution de catégorie au moins équivalente.
@@ -501,7 +607,7 @@ ARTICLE 17 — SUSPENSION ET RÉSILIATION
 Chacune des parties peut demander la suspension temporaire des offres moyennant un préavis écrit de [15] jours, ou résilier la convention en cas de manquement grave non réparé sous [8] jours, sans préjudice de l’exécution loyale des réservations déjà confirmées auprès des voyageurs.
 
 ARTICLE 18 — DROIT APPLICABLE ET RÈGLEMENT DES DIFFÉRENDS
-La présente convention est régie par le droit de la République du Bénin et les Actes uniformes OHADA. À défaut de règlement amiable sous trente (30) jours, tout différend relèvera des juridictions compétentes de Cotonou.
+La présente convention est régie par le droit de la ${republicLabel} et les Actes uniformes OHADA. À défaut de règlement amiable sous trente (30) jours, tout différend relèvera des juridictions compétentes ${isCi ? 'd’Abidjan' : 'de Cotonou'}.
 
 Fait en deux exemplaires originaux à ${p.cityName}, le ............................
 (Aucune signature numérique n’est préremplie — à signer par les représentants dûment habilités)
@@ -510,7 +616,7 @@ Pour AMARO.VOYAGE :                               Pour ${partnerLabel} :
 Nom, qualité et signature :                       Nom, qualité, cachet et signature :`;
 
     case 'checklist_activation':
-      return `CHECKLIST DE CONTRÔLE AVANT ACTIVATION — ${partnerLabel} (${p.cityName})
+      return `CHECKLIST DE CONTRÔLE AVANT ACTIVATION — ${partnerLabel} (${p.cityName}, ${countryLabel})
 Catégorie : ${catLabel}
 
 ÉTAPE A — POUR NIVEAU A (CATALOGUE VÉRIFIÉ — CONSULTATION SEULE)

@@ -118,11 +118,34 @@ export function validateAndInspectIdentityDataUrl(
   };
 }
 
-function deriveVaultKey(projectId: string): Buffer {
-  const secretSeed =
+const EPHEMERAL_DEV_VAULT_SECRET = crypto.randomBytes(32);
+
+export function hasConfiguredVaultSecret(): boolean {
+  const configured =
+    process.env.AMARO_VAULT_KEY?.trim() ||
     process.env.IDENTITY_VAULT_SECRET?.trim() ||
-    `amaro-identity-vault-v1::${projectId}`;
-  return crypto.createHash('sha256').update(secretSeed, 'utf8').digest();
+    '';
+  return configured.length >= 16;
+}
+
+function deriveVaultKey(_projectId: string): Buffer {
+  const configuredSecret =
+    process.env.AMARO_VAULT_KEY?.trim() ||
+    process.env.IDENTITY_VAULT_SECRET?.trim() ||
+    '';
+  if (configuredSecret) {
+    return crypto.createHash('sha256').update(configuredSecret, 'utf8').digest();
+  }
+  const isProd = process.env.NODE_ENV === 'production';
+  const isTestHarness = Boolean(
+    process.env.NODE_TEST_CONTEXT || process.argv.some((arg) => arg.includes('test'))
+  );
+  if (isProd && !isTestHarness) {
+    throw new Error(
+      'Clé AMARO_VAULT_KEY manquante en production : impossible de chiffrer ou déchiffrer le coffre d’identité.'
+    );
+  }
+  return EPHEMERAL_DEV_VAULT_SECRET;
 }
 
 export function encryptVaultPayload(plainDataUrl: string, projectId: string): string {
@@ -183,7 +206,7 @@ export function isIdentityNormallyApplicable(category: ServiceCategory): boolean
 
 export function buildDefaultIdentityPurpose(category: ServiceCategory): string {
   if (category === 'accommodation') {
-    return 'Enregistrement hôtelier réglementaire (fiche d’accueil voyageur exigée à l’arrivée au Bénin) et sécurisation nominative de la réservation.';
+    return 'Enregistrement hôtelier réglementaire (fiche d’accueil voyageur exigée à l’arrivée dans le pays d’accueil) et sécurisation nominative de la réservation.';
   }
   if (category === 'transport') {
     return 'Contrat nominatif de mise à disposition de véhicule / assurance transport passager.';

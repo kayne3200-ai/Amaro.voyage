@@ -7,12 +7,14 @@ import {
   signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
-import { KeyRound, LogIn, Mail, UserPlus, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, LogIn, Mail, UserPlus, X } from 'lucide-react';
 import { auth, googleProvider } from '../../lib/firebase';
 
 export interface AuthModalProps {
   onClose: () => void;
   onSuccessMessage: (msg: string) => void;
+  initialReferralCode?: string | null;
+  onSubmitReferralCode?: (code: string) => void;
 }
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -40,14 +42,37 @@ function mapFirebaseAuthErrorFr(code?: string): string {
   }
 }
 
-export function AuthModal({ onClose, onSuccessMessage }: AuthModalProps) {
+export function AuthModal({
+  onClose,
+  onSuccessMessage,
+  initialReferralCode = null,
+  onSubmitReferralCode,
+}: AuthModalProps) {
   const [mode, setMode] = useState<AuthMode>('signin');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [referralCode, setReferralCode] = useState(() =>
+    String(initialReferralCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+  );
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+
+  const persistSignupReferral = () => {
+    if (mode !== 'signup' || !onSubmitReferralCode) return;
+    const clean = referralCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (clean) {
+      onSubmitReferralCode(clean);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     if (busy) return;
@@ -55,6 +80,7 @@ export function AuthModal({ onClose, onSuccessMessage }: AuthModalProps) {
     setErrorMsg('');
     setInfoMsg('');
     try {
+      persistSignupReferral();
       await signInWithPopup(auth, googleProvider);
       onSuccessMessage('Connexion Google effectuée.');
       onClose();
@@ -94,6 +120,7 @@ export function AuthModal({ onClose, onSuccessMessage }: AuthModalProps) {
       }
 
       if (mode === 'signup') {
+        persistSignupReferral();
         const cleanName = displayName.trim() || 'Voyageur AMARO';
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         await updateProfile(cred.user, { displayName: cleanName.slice(0, 90) });
@@ -137,7 +164,7 @@ export function AuthModal({ onClose, onSuccessMessage }: AuthModalProps) {
                 : 'Réinitialiser mon mot de passe'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              L’exploration du catalogue reste libre ; le compte sert à sauvegarder et coordonner votre dossier.
+              Gratuit · Vos choix déjà préparés sont conservés automatiquement.
             </p>
           </div>
           <button
@@ -209,12 +236,16 @@ export function AuthModal({ onClose, onSuccessMessage }: AuthModalProps) {
                 className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-xl transition-colors disabled:opacity-50"
               >
                 <LogIn className="w-4 h-4 text-[#C56E33]" />
-                <span>Continuer avec Google</span>
+                <span>Continuer en 1 clic avec Google</span>
               </button>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
+                Ouvert depuis WhatsApp ou TikTok ? Si Google ne s’ouvre pas, connectez-vous simplement par e-mail ci-dessous.
+              </p>
 
               <div className="flex items-center gap-3 text-xs text-slate-400">
                 <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
-                <span>ou par e-mail et mot de passe</span>
+                <span>ou par e-mail</span>
                 <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
               </div>
             </>
@@ -257,15 +288,51 @@ export function AuthModal({ onClose, onSuccessMessage }: AuthModalProps) {
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Mot de passe
                 </label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="6 caractères minimum"
+                    className="w-full min-h-[44px] pl-3 pr-11 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 rounded-lg"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === 'signup' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Code de parrainage / affiliation (facultatif)
+                </label>
                 <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="6 caractères minimum"
-                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                  type="text"
+                  value={referralCode}
+                  onChange={(e) =>
+                    setReferralCode(
+                      e.target.value
+                        .toUpperCase()
+                        .replace(/[^A-Z0-9_-]/g, '')
+                        .slice(0, 40)
+                    )
+                  }
+                  placeholder="Ex. AMARO2026"
+                  maxLength={40}
+                  className="w-full min-h-[44px] px-3 py-2 text-sm font-mono uppercase bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  À saisir uniquement lors de la création du compte (lié définitivement après inscription).
+                </p>
               </div>
             )}
 

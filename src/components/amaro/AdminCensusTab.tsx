@@ -26,6 +26,7 @@ import { TRANSLATIONS } from '../../i18n/translations';
 import { authorizedFetch } from '../../lib/apiClient';
 import { OFFER_PRICE_STATE_LABELS } from '../../lib/offerEngine';
 import { ListingTrustBadge } from './ListingTrustBadge';
+import { NumericField } from './NumericField';
 
 const BENIN_CITIES = COUNTRIES_REGISTRY[0]?.cities || [];
 const CATEGORIES: ServiceCategory[] = [
@@ -867,12 +868,11 @@ export const AdminCensusTab: React.FC<AdminCensusTabProps> = ({
           </select>
 
           <div className="flex gap-2">
-            <input
-              type="number"
+            <NumericField
               min={0}
               disabled={adminPriceState === 'price_on_request'}
               value={adminPriceState === 'price_on_request' ? 0 : adminPriceAmount}
-              onChange={(e) => setAdminPriceAmount(Number(e.target.value))}
+              onValueChange={setAdminPriceAmount}
               placeholder="Prix"
               className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums"
             />
@@ -895,12 +895,11 @@ export const AdminCensusTab: React.FC<AdminCensusTabProps> = ({
             className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
           />
 
-          <input
-            type="number"
+          <NumericField
             min={1}
             max={100}
             value={adminMaxCapacity}
-            onChange={(e) => setAdminMaxCapacity(Number(e.target.value))}
+            onValueChange={setAdminMaxCapacity}
             placeholder="Capacité max / places *"
             className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums"
           />

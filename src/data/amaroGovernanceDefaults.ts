@@ -318,6 +318,10 @@ export function resolveGovernanceSettings(raw?: Partial<SystemSettingDoc> | null
       typeof raw?.providerResponseHours === 'number' ? raw.providerResponseHours : 24,
     balancePaymentHours:
       typeof raw?.balancePaymentHours === 'number' ? raw.balancePaymentHours : 48,
+    minAdvanceHours:
+      typeof raw?.minAdvanceHours === 'number' ? raw.minAdvanceHours : 72,
+    dossierFeeDeadlineHours:
+      typeof raw?.dossierFeeDeadlineHours === 'number' ? raw.dossierFeeDeadlineHours : 48,
     maxPendingPaymentFolders:
       typeof raw?.maxPendingPaymentFolders === 'number' ? raw.maxPendingPaymentFolders : 1,
     abandonmentRiskThreshold:
@@ -327,9 +331,17 @@ export function resolveGovernanceSettings(raw?: Partial<SystemSettingDoc> | null
         ? raw.alternativeBudgetTolerancePercent
         : 25,
     maxVisitsCityChangeDay:
-      typeof raw?.maxVisitsCityChangeDay === 'number' ? raw.maxVisitsCityChangeDay : 1,
+      typeof raw?.maxVisitsCityChangeDay === 'number'
+        ? raw.countryCode === 'CI' && raw.maxVisitsCityChangeDay === 1 && (raw.maxVisitsSameCityDay ?? 2) === 2
+          ? 2
+          : raw.maxVisitsCityChangeDay
+        : 2,
     maxVisitsSameCityDay:
-      typeof raw?.maxVisitsSameCityDay === 'number' ? raw.maxVisitsSameCityDay : 2,
+      typeof raw?.maxVisitsSameCityDay === 'number'
+        ? raw.countryCode === 'CI' && raw.maxVisitsSameCityDay === 2 && (raw.maxVisitsCityChangeDay ?? 1) === 1
+          ? 4
+          : raw.maxVisitsSameCityDay
+        : 4,
     freeTimeBlocksPerDay:
       typeof raw?.freeTimeBlocksPerDay === 'number' ? raw.freeTimeBlocksPerDay : 1,
     includeDossierFeeInAffiliateBase: Boolean(raw?.includeDossierFeeInAffiliateBase),

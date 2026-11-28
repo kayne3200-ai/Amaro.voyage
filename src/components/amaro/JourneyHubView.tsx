@@ -1,31 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Bell,
+  ArrowRight,
   BookOpen,
   Calendar,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Edit3,
-  FileText,
   FolderPlus,
-  Heart,
   Lock,
   MapPin,
-  MessageCircle,
-  Minus,
+  Phone,
   Plus,
   Printer,
-  RefreshCw,
   Share2,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Star,
   Trash2,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -33,9 +29,14 @@ import {
   type GuestGuidedStayDraft,
   type GuidedExplorerJumpOptions,
 } from './GuidedStayBuilder';
+import {
+  JourneyReservationsPanel,
+  type OnlinePaymentGatewayClientStatus,
+} from './JourneyReservationsPanel';
 import type {
   AssistantDraftItinerary,
   CatalogueItem,
+  CommunityPostDoc,
   CurrencyCode,
   DossierFeeStatus,
   FolderExpenseEntry,
@@ -47,6 +48,7 @@ import type {
   JourneyItemDoc,
   JourneyLifecyclePhase,
   LocaleCode,
+  NotificationDispatchDoc,
   NotificationDoc,
   PlatformContentDoc,
   ProviderOfferDoc,
@@ -54,8 +56,9 @@ import type {
   ServiceCategory,
   SystemSettingDoc,
   TravelerReviewDoc,
+  UserSavedPreferencesDoc,
 } from '../../types/amaro';
-import { COUNTRIES_REGISTRY } from '../../data/amaroRegistry';
+import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import {
   cleanClientSettingValue,
   HARMONIZED_FOLDER_STATUS_LABELS,
@@ -70,17 +73,15 @@ import {
   calculateCircuitAFee,
   CLIENT_TAXES_AND_FEES_LABEL,
   convertCurrencyIndicative,
-  OFFER_PRICE_STATE_LABELS,
   parseSelectedOffersJson,
   PROVIDER_COMMISSION_LABEL,
-  resolveServiceOffers,
 } from '../../lib/offerEngine';
-import {
-  IDENTITY_STATUS_META,
-  IdentityVerificationModal,
-} from './IdentityVerificationModal';
+import { stripPiiForPublicCarnet } from '../../lib/scheduleSlotHelper';
+import { IdentityVerificationModal } from './IdentityVerificationModal';
 import { OtpPhoneVerificationModal } from './OtpPhoneVerificationModal';
 import type { LegalDocKey } from './LegalAndCharterModal';
+import type { OfflineTravelSnapshot } from '../../lib/offlineTravelVault';
+import { NumericField } from './NumericField';
 
 interface ElectronicReceiptData {
   receiptNumber: string;
@@ -141,6 +142,8 @@ interface JourneyHubViewProps {
     dailyBudget: number;
     currency: CurrencyCode;
     preferencesNotes: string;
+    arrivalFlightTime?: string;
+    returnFlightTime?: string;
   }) => Promise<void>;
   onUpdateFolderBudget: (
     folderId: string,
@@ -194,6 +197,8 @@ interface JourneyHubViewProps {
   notifications: NotificationDoc[];
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
   onMarkAllNotificationsRead?: () => Promise<void>;
+  userSavedPrefs?: UserSavedPreferencesDoc | null;
+  onToggleNotificationChannel?: (channel: 'email' | 'sms' | 'whatsapp') => Promise<void>;
   lastBrainDiagnostic: BrainDiagnostic | null;
   identityByReservation?: Record<string, IdentityVerificationDoc>;
   onNotify?: (msg: string) => void;
@@ -256,8 +261,33 @@ interface JourneyHubViewProps {
       | GuestGuidedStayDraft
       | ((prev: GuestGuidedStayDraft) => GuestGuidedStayDraft)
   ) => void;
+  onUpdateFolderDatesOrCity?: (
+    folderId: string,
+    payload: {
+      startDate: string;
+      endDate: string;
+      primaryCityId: string;
+      travelersCount: number;
+    }
+  ) => Promise<void>;
   onDeleteGuestItem: (itemId: string) => Promise<void>;
   onSubmitPlannedItems?: (items: JourneyItemDoc[]) => Promise<void>;
+  offlineSnapshot?: OfflineTravelSnapshot | null;
+  onClearOfflineSnapshot?: () => void;
+  forceJournalSubTabNonce?: number;
+  forceReservationsSubTabNonce?: number;
+  forceAgendaSubTabNonce?: number;
+  forceNotificationsNonce?: number;
+  lastValidatedStage?: { category: ServiceCategory; nonce: number } | null;
+  publicCommunityPosts?: CommunityPostDoc[];
+  onSharePublicCarnet?: (payload: {
+    folderId: string;
+    title: string;
+    content: string;
+    cityId?: string;
+    siteOrPlace?: string;
+  }) => Promise<CommunityPostDoc | null>;
+  onRevokePublicCarnet?: (postId: string) => Promise<boolean>;
 }
 
 type JourneySubTab = 'agenda' | 'journal' | 'reservations';
@@ -291,26 +321,6 @@ function isPriceOnRequestSnapshot(pricingSnapshot: string | undefined): boolean 
 const FOLDER_STATUS_LABELS: Record<JourneyFolderDoc['status'], string> =
   HARMONIZED_FOLDER_STATUS_LABELS;
 
-const RESERVATION_STATUS_LABELS: Record<ReservationDoc['status'], string> = {
-  pending_provider: '1. En attente de réponse du prestataire / conciergerie',
-  accepted: '2. Disponible — Acceptée par le prestataire',
-  rejected: '2. Indisponible — Refusée par le prestataire',
-  alternative_proposed: '3. Alternative proposée par le prestataire',
-  awaiting_payment: '4. Validée par vous — En attente de règlement',
-  confirmed: '5. Confirmée et intégrée au séjour',
-  cancelled: 'Annulée',
-  refunded: 'Remboursée',
-};
-
-const PAYMENT_STATUS_LABELS: Record<ReservationDoc['paymentStatus'], string> = {
-  unpaid: 'Non payé',
-  initiated: 'Paiement en attente de validation',
-  pending: 'Paiement en attente de validation',
-  succeeded: 'Payé et vérifié',
-  failed: 'Échec de paiement',
-  refunded: 'Remboursé',
-};
-
 export function JourneyHubView({
   locale,
   displayCurrency,
@@ -339,6 +349,8 @@ export function JourneyHubView({
   notifications,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
+  userSavedPrefs = null,
+  onToggleNotificationChannel,
   lastBrainDiagnostic,
   identityByReservation = {},
   onNotify,
@@ -365,20 +377,93 @@ export function JourneyHubView({
   selectedCountryCode = 'CI',
   guestDraft,
   onUpdateGuestDraft,
+  onUpdateFolderDatesOrCity,
   onDeleteGuestItem,
   onSubmitPlannedItems,
+  offlineSnapshot = null,
+  onClearOfflineSnapshot,
+  forceJournalSubTabNonce = 0,
+  forceReservationsSubTabNonce = 0,
+  forceAgendaSubTabNonce = 0,
+  forceNotificationsNonce = 0,
+  lastValidatedStage = null,
+  publicCommunityPosts = [],
+  onSharePublicCarnet,
+  onRevokePublicCarnet,
 }: JourneyHubViewProps) {
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
 
+  const countriesRegistry = useCountriesRegistry(selectedCountryCode);
+
   const currentCountry = useMemo(() => {
     return (
-      COUNTRIES_REGISTRY.find((c) => c.code === selectedCountryCode) ||
-      COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-      COUNTRIES_REGISTRY[0]
+      countriesRegistry.find((c) => c.code === selectedCountryCode) ||
+      countriesRegistry.find((c) => c.code === 'CI') ||
+      countriesRegistry[0]
     );
-  }, [selectedCountryCode]);
+  }, [countriesRegistry, selectedCountryCode]);
 
   const [subTab, setSubTab] = useState<JourneySubTab>('agenda');
+  const [guidedStepRequest, setGuidedStepRequest] = useState<{
+    step: 1 | 2 | 3 | 4 | 5;
+    nonce: number;
+  } | null>(null);
+  const [publicShareTitle, setPublicShareTitle] = useState<string>('');
+  const [publicShareContent, setPublicShareContent] = useState<string>('');
+  const [publicShareConsent, setPublicShareConsent] = useState<boolean>(false);
+  const [sharingPublic, setSharingPublic] = useState<boolean>(false);
+
+  const isCompletedLocked = activeFolder?.status === 'completed';
+  const hasPaidBalance = Boolean(
+    activeFolder &&
+      (['paid', 'active', 'completed'].includes(activeFolder.status) ||
+        clientReservations.some(
+          (r) => r.folderId === activeFolder.id && r.paymentStatus === 'succeeded'
+        ))
+  );
+
+  const cleanAmaroWhatsapp = cleanClientSettingValue(
+    countrySetting?.amaroWhatsappNumber || countrySetting?.supportWhatsappNumber
+  ).replace(/[^0-9]/g, '');
+  const amaroSupportEmail = (() => {
+    const raw = cleanClientSettingValue(countrySetting?.legalContact);
+    return raw.includes('@') ? raw : '';
+  })();
+
+  useEffect(() => {
+    if (isCompletedLocked && subTab !== 'journal') {
+      setSubTab('journal');
+    }
+  }, [isCompletedLocked, subTab]);
+
+  useEffect(() => {
+    if (forceJournalSubTabNonce > 0) {
+      setSubTab('journal');
+    }
+  }, [forceJournalSubTabNonce]);
+  useEffect(() => {
+    if (forceAgendaSubTabNonce > 0 && !isCompletedLocked) {
+      setSubTab('agenda');
+    }
+  }, [forceAgendaSubTabNonce, isCompletedLocked]);
+  useEffect(() => {
+    if (forceReservationsSubTabNonce > 0 && !isCompletedLocked) {
+      setSubTab('reservations');
+    }
+  }, [forceReservationsSubTabNonce, isCompletedLocked]);
+  useEffect(() => {
+    if (forceNotificationsNonce > 0 && !isCompletedLocked) {
+      setSubTab('reservations');
+      window.setTimeout(() => {
+        document
+          .getElementById('journey-notifications-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+    }
+  }, [forceNotificationsNonce, isCompletedLocked]);
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [subTab, activeFolder?.id]);
   const [showOptionsDrawer, setShowOptionsDrawer] = useState<boolean>(false);
   const [showAdvancedLifecycle, setShowAdvancedLifecycle] = useState<boolean>(false);
   const [lifecyclePhase, setLifecyclePhase] = useState<JourneyLifecyclePhase>('avant');
@@ -399,6 +484,12 @@ export function JourneyHubView({
   const [preferencesNotes, setPreferencesNotes] = useState<string>(
     'Rythme équilibré, gastronomie locale, respect des sites patrimoniaux.'
   );
+  const [arrivalFlightTime, setArrivalFlightTime] = useState<string>('');
+  const [returnFlightTime, setReturnFlightTime] = useState<string>('');
+  const [budgetOverrunModal, setBudgetOverrunModal] = useState<{
+    res: ReservationDoc;
+    message: string;
+  } | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(false);
   const [deleteFolderConfirmOpen, setDeleteFolderConfirmOpen] = useState<boolean>(false);
   const [deletingFolder, setDeletingFolder] = useState<boolean>(false);
@@ -410,7 +501,7 @@ export function JourneyHubView({
   React.useEffect(() => {
     if (selectedCountryCode && (!activeFolder || folders.length === 0)) {
       setCountryCode(selectedCountryCode);
-      const targetCountry = COUNTRIES_REGISTRY.find((c) => c.code === selectedCountryCode);
+      const targetCountry = countriesRegistry.find((c) => c.code === selectedCountryCode);
       if (targetCountry) {
         setTitle(`Séjour Découverte — ${targetCountry.nameFr}`);
         setFolderCurrency((targetCountry.currency as CurrencyCode) || 'EUR');
@@ -419,7 +510,7 @@ export function JourneyHubView({
         }
       }
     }
-  }, [selectedCountryCode, activeFolder, folders.length]);
+  }, [countriesRegistry, selectedCountryCode, activeFolder, folders.length]);
 
   React.useEffect(() => {
     setFeePaymentMethod(currentCountry.paymentMethods[0] || 'Virement bancaire');
@@ -441,6 +532,24 @@ export function JourneyHubView({
   const [localFeeOverrideStatus, setLocalFeeOverrideStatus] = useState<string | null>(null);
   const [showOtpModal, setShowOtpModal] = useState<boolean>(false);
   const [isPhoneVerified, setIsPhoneVerified] = useState<boolean>(false);
+  const [otpServiceAvailable, setOtpServiceAvailable] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    authorizedFetch('/api/amaro/auth/otp/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.configured === 'boolean') {
+          setOtpServiceAvailable(Boolean(data.configured));
+        }
+      })
+      .catch(() => {
+        // Leave false when unauthenticated or offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFolder?.id]);
 
   // Optional Travel Intention State (9.2)
   const [selectedMotivations, setSelectedMotivations] = useState<string[]>([]);
@@ -488,13 +597,62 @@ export function JourneyHubView({
   const [editTotal, setEditTotal] = useState<string>('');
   const [editDaily, setEditDaily] = useState<string>('');
   const [editNotes, setEditNotes] = useState<string>('');
-  const [busyReservationId, setBusyReservationId] = useState<string | null>(null);
-  const [resPayMethodByRes, setResPayMethodByRes] = useState<Record<string, string>>({});
-  const [resTxRefByRes, setResTxRefByRes] = useState<Record<string, string>>({});
   const [identityModalRes, setIdentityModalRes] = useState<ReservationDoc | null>(null);
-  const [notifFilter, setNotifFilter] = useState<'all' | 'unread'>('all');
+  const [serverChannelDiag, setServerChannelDiag] = useState<
+    Record<string, { configured: boolean; status: string; providerMode?: string }>
+  >({});
+  const [recentChannelDispatches, setRecentChannelDispatches] = useState<NotificationDispatchDoc[]>([]);
+  const [loadingChannelDispatches, setLoadingChannelDispatches] = useState<boolean>(false);
   const [activeReceipt, setActiveReceipt] = useState<ElectronicReceiptData | null>(null);
   const [loadingReceiptId, setLoadingReceiptId] = useState<string | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<OnlinePaymentGatewayClientStatus | null>(null);
+  const [onlineCheckoutBusyId, setOnlineCheckoutBusyId] = useState<string | null>(null);
+  const [onlineFeeCheckoutBusy, setOnlineFeeCheckoutBusy] = useState<boolean>(false);
+
+  const loadMyChannelDispatches = async () => {
+    if (!isSignedIn) return;
+    setLoadingChannelDispatches(true);
+    try {
+      const res = await authorizedFetch('/api/amaro/notifications/dispatches');
+      if (res.ok) {
+        const data = await res.json();
+        setServerChannelDiag(data.channels || {});
+        setRecentChannelDispatches(Array.isArray(data.dispatches) ? data.dispatches : []);
+      }
+    } catch {
+      // Non-blocking
+    } finally {
+      setLoadingChannelDispatches(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let cancelled = false;
+    authorizedFetch('/api/amaro/payments/gateway-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.configured === 'boolean') {
+          setGatewayStatus({
+            configured: Boolean(data.configured),
+            provider: data.provider || null,
+            modeLabel: String(data.modeLabel || 'Mode manuel'),
+          });
+        }
+      })
+      .catch(() => {
+        // Fallback manual mode
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedIn]);
+
+  useEffect(() => {
+    if (isSignedIn && subTab === 'reservations') {
+      void loadMyChannelDispatches();
+    }
+  }, [isSignedIn, subTab, notifications.length]);
 
   // Flexible Itinerary Step Rescheduling (Partie 20)
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
@@ -502,13 +660,6 @@ export function JourneyHubView({
   const [stepEditTime, setStepEditTime] = useState<string>('');
   const [stepEditNotes, setStepEditNotes] = useState<string>('');
   const [savingStepEdit, setSavingStepEdit] = useState<boolean>(false);
-
-  // Unconfirmed Reservation Offer Modification (Partie B6)
-  const [editingOffersResId, setEditingOffersResId] = useState<string | null>(null);
-  const [editOfferQuantities, setEditOfferQuantities] = useState<Record<string, number>>({});
-  const [editOfferParticipants, setEditOfferParticipants] = useState<number>(2);
-  const [editOfferCheckOutDate, setEditOfferCheckOutDate] = useState<string>('');
-  const [savingOfferEdit, setSavingOfferEdit] = useState<boolean>(false);
 
   // Electronic Logbook (Carnet de Voyage Électronique) local draft states
   const [editingEntryKey, setEditingEntryKey] = useState<string | null>(null);
@@ -526,9 +677,9 @@ export function JourneyHubView({
   const [customContactNote, setCustomContactNote] = useState<string>('');
 
   const selectedCountry =
-    COUNTRIES_REGISTRY.find((c) => c.code === countryCode) ||
-    COUNTRIES_REGISTRY.find((c) => c.code === 'CI') ||
-    COUNTRIES_REGISTRY[0];
+    countriesRegistry.find((c) => c.code === countryCode) ||
+    countriesRegistry.find((c) => c.code === 'CI') ||
+    countriesRegistry[0];
 
   // Chronological sorting & daily city-change analysis (Amaro Journey Brain)
   const groupedDays = useMemo(() => {
@@ -860,7 +1011,7 @@ export function JourneyHubView({
     const ecoHotel = allLodgings[0];
     const midHotel = allLodgings[Math.floor(allLodgings.length / 2)] || ecoHotel;
     const confHotel = allLodgings[allLodgings.length - 1] || midHotel;
-    const fallbackCountry = COUNTRIES_REGISTRY.find((c) => c.code === targetCountryCode) || currentCountry;
+    const fallbackCountry = countriesRegistry.find((c) => c.code === targetCountryCode) || currentCountry;
     const baseCur = ecoHotel.currency || fallbackCountry.currency || 'EUR';
     const sampleSiteCost =
       sites[0] && sites[0].priceAmount > 0
@@ -984,7 +1135,14 @@ export function JourneyHubView({
   const handleDeclareDossierFee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeFolder || !acceptedCgvForFee || declaringFee) return;
-    if (!isPhoneVerified) {
+    const digitsCount = feePayerPhone.replace(/\D/g, '').length;
+    if (digitsCount < 8) {
+      if (onNotify) {
+        onNotify('Veuillez saisir un numéro de téléphone joignable (minimum 8 chiffres).');
+      }
+      return;
+    }
+    if (otpServiceAvailable && !isPhoneVerified) {
       setShowOtpModal(true);
       if (onNotify) {
         onNotify('Veuillez vérifier votre numéro de téléphone par OTP WhatsApp ou SMS avant de valider.');
@@ -1134,6 +1292,74 @@ export function JourneyHubView({
     }
   };
 
+  const handleStartOnlineReservationCheckout = async (
+    res: ReservationDoc,
+    budgetOverrideConfirmed = false
+  ) => {
+    setOnlineCheckoutBusyId(res.id);
+    try {
+      const resp = await authorizedFetch('/api/amaro/payments/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'reservation',
+          reservationId: res.id,
+          ...(budgetOverrideConfirmed ? { budgetOverrideConfirmed: true } : {}),
+          returnUrl: `${window.location.origin}/?payment_ref=${encodeURIComponent(res.id)}`,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 409 && data?.code === 'BUDGET_EXCEEDED' && !budgetOverrideConfirmed) {
+        setBudgetOverrunModal({
+          res,
+          message:
+            data?.error ||
+            'Le total dépasse le plafond budgétaire du dossier. Confirmez pour poursuivre le paiement.',
+        });
+        return;
+      }
+      if (!resp.ok || !data?.checkoutUrl) {
+        onNotify?.(data?.error || 'Impossible d’initialiser le paiement en ligne.');
+        return;
+      }
+      window.location.assign(String(data.checkoutUrl));
+    } catch {
+      onNotify?.('Erreur réseau lors du lancement du paiement en ligne.');
+    } finally {
+      setOnlineCheckoutBusyId(null);
+    }
+  };
+
+  const handleStartOnlineDossierFeeCheckout = async () => {
+    if (!activeFolder || !acceptedCgvForFee) {
+      onNotify?.('Veuillez accepter les CGV Client et la Politique d’annulation avant de régler.');
+      return;
+    }
+    setOnlineFeeCheckoutBusy(true);
+    try {
+      const resp = await authorizedFetch('/api/amaro/payments/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'dossier_fee',
+          folderId: activeFolder.id,
+          termsAccepted: true,
+          returnUrl: `${window.location.origin}/?payment_ref=${encodeURIComponent(activeFolder.id)}`,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.checkoutUrl) {
+        onNotify?.(data?.error || 'Impossible d’initialiser le règlement des frais de dossier.');
+        return;
+      }
+      window.location.assign(String(data.checkoutUrl));
+    } catch {
+      onNotify?.('Erreur réseau lors du lancement du paiement en ligne.');
+    } finally {
+      setOnlineFeeCheckoutBusy(false);
+    }
+  };
+
   // Electronic Logbook unified view: links folderItems + standalone custom journalEntries
   const logbookSummary = useMemo(() => {
     const byLinkedItem = new Map<string, JournalEntryDoc>();
@@ -1216,6 +1442,8 @@ export function JourneyHubView({
         dailyBudget: Math.max(0, Number(dailyBudget)),
         currency: folderCurrency,
         preferencesNotes: preferencesNotes.trim(),
+        ...(arrivalFlightTime ? { arrivalFlightTime } : {}),
+        ...(returnFlightTime ? { returnFlightTime } : {}),
       });
       setShowNewFolderForm(false);
       setDeletedFolderFeedback(null);
@@ -1248,6 +1476,142 @@ export function JourneyHubView({
     if (!activeFolder) return clientReservations;
     return clientReservations.filter((r) => r.folderId === activeFolder.id);
   }, [activeFolder, clientReservations]);
+
+  const actionRequiredCount = useMemo(() => {
+    return folderReservations.filter(
+      (r) =>
+        r.status === 'alternative_proposed' ||
+        ((r.status === 'accepted' || r.status === 'awaiting_payment') &&
+          r.paymentStatus === 'unpaid') ||
+        r.status === 'rejected'
+    ).length;
+  }, [folderReservations]);
+
+  const paidOrConfirmedCount = useMemo(() => {
+    return folderReservations.filter(
+      (r) => r.status === 'confirmed' || r.paymentStatus === 'succeeded'
+    ).length;
+  }, [folderReservations]);
+
+  const plannedEnvisagedCount = useMemo(() => {
+    return folderItems.filter((it) => it.stage === 'envisaged' && !it.isFreeTimeBlock).length;
+  }, [folderItems]);
+
+  const jumpToGuidedStep5 = (anchorId?: string) => {
+    setSubTab('agenda');
+    setGuidedStepRequest({ step: 5, nonce: Date.now() });
+    if (anchorId) {
+      window.setTimeout(() => {
+        document.getElementById(anchorId)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      }, 120);
+    }
+  };
+
+  const nextStepGuide = useMemo(() => {
+    const feeStatus = budgetBreakdown.effectiveFeeStatus;
+    if (folderItems.length === 0 && folderReservations.length === 0) {
+      return {
+        stepLabel: 'Étape 1 sur 3 · Préparer',
+        title: 'Choisissez vos dates et ajoutez vos premières prestations',
+        subtitle:
+          'Renseignez votre arrivée ci-dessous puis ajoutez un hôtel, un transport ou une activité.',
+        buttonLabel: 'Voir le catalogue',
+        tone: 'neutral' as const,
+        onAction: () =>
+          onOpenExplorer?.(activeFolder?.primaryCityId || currentCountry.cities[0]?.id),
+      };
+    }
+
+    if (
+      plannedEnvisagedCount > 0 &&
+      ['pending', 'not_required', 'rejected', 'unpaid'].includes(feeStatus)
+    ) {
+      return {
+        stepLabel: 'Étape suivante · Ouvrir le dossier',
+        title: `Réglez les frais d’ouverture (${formatMoney(budgetBreakdown.dossierFeeAmountXof, 'XOF')})`,
+        subtitle: `Vous avez ${plannedEnvisagedCount} étape(s) prête(s). Ce montant est intégralement déduit de votre séjour final.`,
+        buttonLabel: 'Régler mes frais maintenant',
+        tone: 'action' as const,
+        onAction: () => jumpToGuidedStep5('dossier-fee-box'),
+      };
+    }
+
+    if (
+      plannedEnvisagedCount > 0 &&
+      (feeStatus === 'declared' || feeStatus === 'in_verification')
+    ) {
+      return {
+        stepLabel: 'En cours de vérification',
+        title: 'Votre versement de frais de dossier est bien reçu',
+        subtitle:
+          'Notre équipe valide la réception puis vous pourrez envoyer vos demandes aux établissements.',
+        buttonLabel: subTab !== 'agenda' ? 'Voir mon récapitulatif' : undefined,
+        tone: 'waiting' as const,
+        onAction: () => jumpToGuidedStep5('dossier-fee-box'),
+      };
+    }
+
+    if (plannedEnvisagedCount > 0 && feeStatus === 'validated') {
+      return {
+        stepLabel: 'Prêt à envoyer',
+        title: `Envoyez vos ${plannedEnvisagedCount} demande(s) de disponibilité`,
+        subtitle:
+          'Vos frais de dossier sont validés. Cliquez pour transmettre votre séjour aux établissements.',
+        buttonLabel: 'Envoyer mes demandes',
+        tone: 'ready' as const,
+        onAction: () => jumpToGuidedStep5('submit-planned-items-box'),
+      };
+    }
+
+    if (actionRequiredCount > 0) {
+      return {
+        stepLabel: 'Action attendue',
+        title: `Vous avez ${actionRequiredCount} réservation(s) prête(s) à valider ou payer`,
+        subtitle:
+          'Des disponibilités ont été confirmées. Consultez vos réservations pour finaliser.',
+        buttonLabel: subTab !== 'reservations' ? 'Voir et payer maintenant' : undefined,
+        tone: 'action' as const,
+        onAction: () => setSubTab('reservations'),
+      };
+    }
+
+    if (folderReservations.length > 0 && paidOrConfirmedCount < folderReservations.length) {
+      return {
+        stepLabel: 'En attente de réponse',
+        title: 'Vos demandes sont transmises aux établissements',
+        subtitle:
+          'Aucune action requise pour le moment : vous serez averti dès qu’une disponibilité est confirmée.',
+        buttonLabel: subTab !== 'reservations' ? 'Suivre mes demandes' : undefined,
+        tone: 'waiting' as const,
+        onAction: () => setSubTab('reservations'),
+      };
+    }
+
+    return {
+      stepLabel: 'Séjour confirmé',
+      title: 'Tout est prêt pour votre voyage',
+      subtitle:
+        'Retrouvez vos reçus officiels et votre carnet de voyage accessible même sans connexion.',
+      buttonLabel: subTab !== 'journal' ? 'Ouvrir carnet & reçus' : undefined,
+      tone: 'ready' as const,
+      onAction: () => setSubTab('journal'),
+    };
+  }, [
+    activeFolder?.primaryCityId,
+    actionRequiredCount,
+    budgetBreakdown.dossierFeeAmountXof,
+    budgetBreakdown.effectiveFeeStatus,
+    currentCountry.cities,
+    folderItems.length,
+    folderReservations.length,
+    onOpenExplorer,
+    paidOrConfirmedCount,
+    plannedEnvisagedCount,
+    subTab,
+  ]);
 
   if (!isSignedIn) {
     return (
@@ -1292,57 +1656,268 @@ export function JourneyHubView({
             onOpenExplorer?.(cityId, category, serviceId, options)
           }
           onDeleteItem={onDeleteGuestItem}
+          onExportPdf={() => window.print()}
         />
       </div>
     );
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 pb-24 md:pb-12 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 pb-24 md:pb-12 space-y-5">
       {/* Clean Header Bar + "Options du dossier" Drawer */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div className="space-y-0.5 min-w-0">
           <p className="text-xs font-semibold text-teal-700 dark:text-teal-400">
             Mon séjour · {currentCountry.nameFr}
+            {activeFolder ? ` · ${activeFolder.startDate} → ${activeFolder.endDate}` : ''}
           </p>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 truncate">
             {activeFolder ? activeFolder.title : `Préparer mon séjour — ${currentCountry.nameFr}`}
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {subTab !== 'agenda' && (
-            <button
-              type="button"
-              onClick={() => setSubTab('agenda')}
-              className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#0B192C] rounded-xl"
-            >
-              <span>← Retour au parcours guidé</span>
-            </button>
-          )}
-
-          {folderReservations.length > 0 && subTab !== 'reservations' && (
-            <button
-              type="button"
-              onClick={() => setSubTab('reservations')}
-              className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 rounded-xl"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Suivi réservations ({folderReservations.length})</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowOptionsDrawer((v) => !v)}
-            aria-expanded={showOptionsDrawer}
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl hover:border-slate-400"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            <span>Options du dossier</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowOptionsDrawer((v) => !v)}
+          aria-expanded={showOptionsDrawer}
+          className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl hover:border-slate-400 whitespace-nowrap shrink-0"
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+          <span>Plus d’options</span>
+        </button>
       </div>
+
+      {/* Streamlined 3-Tab Sub-Navigation (Locked to Carnet Only when Completed — A5) */}
+      {activeFolder && (
+        <div className="no-print space-y-3">
+          {!isCompletedLocked ? (
+            <div
+              role="tablist"
+              aria-label="Navigation du dossier de séjour"
+              className="flex items-center gap-2 overflow-x-auto pb-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'agenda'}
+                onClick={() => setSubTab('agenda')}
+                className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 transition-colors ${
+                  subTab === 'agenda'
+                    ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Calendar className="w-4 h-4" />
+                <span>1. Mon programme ({folderItems.length})</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'reservations'}
+                onClick={() => setSubTab('reservations')}
+                className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 transition-colors ${
+                  subTab === 'reservations'
+                    ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <CreditCard className="w-4 h-4" />
+                <span>
+                  2. Réserver &amp; Payer ({folderReservations.length})
+                </span>
+                {actionRequiredCount > 0 && (
+                  <span className="font-mono text-xs text-amber-500 dark:text-amber-300 font-bold tabular-nums">
+                    · {actionRequiredCount} à valider
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'journal'}
+                onClick={() => setSubTab('journal')}
+                className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 transition-colors ${
+                  subTab === 'journal'
+                    ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {hasPaidBalance ? <BookOpen className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                <span>
+                  3. Carnet &amp; Reçus ({logbookSummary.progressPct} %)
+                  {!hasPaidBalance ? ' · Après paiement' : ''}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                  Dossier terminé — Carnet de voyage souvenir
+                </p>
+                <p className="text-xs text-slate-700 dark:text-slate-300">
+                  Vos réservations sont closes. Consultez, téléchargez ou partagez votre carnet, contactez AMARO ou demandez de l’aide si besoin.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Télécharger le carnet (PDF)</span>
+                </button>
+                {onCreateFolderShare && (
+                  <button
+                    type="button"
+                    onClick={() => void onCreateFolderShare(activeFolder.id)}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-teal-700 text-white"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Partager</span>
+                  </button>
+                )}
+                {cleanAmaroWhatsapp.length >= 8 && (
+                  <a
+                    href={`https://wa.me/${cleanAmaroWhatsapp}?text=${encodeURIComponent(
+                      `Bonjour AMARO, j'ai une question concernant mon carnet « ${activeFolder.title} ».`
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-700 text-white"
+                  >
+                    <Phone className="w-4 h-4" />
+                    <span>Contacter AMARO</span>
+                  </a>
+                )}
+                {amaroSupportEmail && (
+                  <a
+                    href={`mailto:${amaroSupportEmail}?subject=${encodeURIComponent(`Carnet AMARO — ${activeFolder.title}`)}`}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    <span>E-mail AMARO</span>
+                  </a>
+                )}
+                {onOpenAssistant && (
+                  <button
+                    type="button"
+                    onClick={onOpenAssistant}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                  >
+                    <span>Demander de l’aide</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isCompletedLocked && (
+          <div
+            className={`p-4 sm:p-5 rounded-2xl border flex flex-wrap items-center justify-between gap-4 ${
+              nextStepGuide.tone === 'ready'
+                ? 'bg-emerald-50/80 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/80'
+                : nextStepGuide.tone === 'action'
+                ? 'bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/80'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+            }`}
+          >
+            <div className="space-y-1 max-w-2xl">
+              <p className="text-xs font-semibold text-teal-800 dark:text-teal-300">
+                {nextStepGuide.stepLabel}
+              </p>
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                {nextStepGuide.title}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {nextStepGuide.subtitle}
+              </p>
+            </div>
+            {nextStepGuide.buttonLabel && (
+              <button
+                type="button"
+                onClick={nextStepGuide.onAction}
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>{nextStepGuide.buttonLabel}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          )}
+
+          {/* 8-Step Clear Client Dossier Timeline */}
+          {(() => {
+            const feeStatus = budgetBreakdown.effectiveFeeStatus;
+            const feeDeclared = ['declared', 'in_verification', 'validated'].includes(feeStatus);
+            const feeValidated = feeStatus === 'validated';
+            const hasReqs = folderReservations.length > 0;
+            const anyConfirmedOrAccepted = folderReservations.some((r) =>
+              ['accepted', 'awaiting_payment', 'confirmed'].includes(r.status)
+            );
+            const balancePaid =
+              folderReservations.some((r) => r.paymentStatus === 'succeeded') ||
+              activeFolder.status === 'paid' ||
+              activeFolder.status === 'active' ||
+              activeFolder.status === 'completed';
+            const inProgress =
+              activeFolder.status === 'active' ||
+              activeFolder.status === 'completed' ||
+              (balancePaid && Date.now() >= Date.parse(activeFolder.startDate));
+            const hasReview =
+              activeFolder.status === 'completed' ||
+              travelerReviews.some((rv) => rv.folderId === activeFolder.id);
+            const timelineSteps = [
+              { id: 1, label: 'Dossier créé', done: true },
+              { id: 2, label: 'Frais déclarés', done: feeDeclared },
+              { id: 3, label: 'Frais validés', done: feeValidated },
+              { id: 4, label: 'Demandes envoyées', done: hasReqs },
+              { id: 5, label: 'Prestataires confirmés', done: anyConfirmedOrAccepted },
+              { id: 6, label: 'Solde payé & Bon', done: balancePaid },
+              { id: 7, label: 'Séjour en cours', done: inProgress },
+              { id: 8, label: 'Avis post-séjour', done: hasReview },
+            ];
+            return (
+              <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                    Chronologie de votre dossier
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeFolder.isUrgent && (
+                      <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 dark:bg-rose-950/60 dark:text-rose-200 font-semibold">
+                        Départ imminent (&lt; 72 h) — Suivi prioritaire
+                      </span>
+                    )}
+                    {!feeDeclared && activeFolder.dossierFeeDueAt && (
+                      <span className="font-mono text-amber-800 dark:text-amber-300">
+                        Frais à régler avant le {activeFolder.dossierFeeDueAt.replace('T', ' ').slice(0, 16)} UTC
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5">
+                  {timelineSteps.map((st) => (
+                    <div
+                      key={st.id}
+                      className={`p-2 rounded-xl border text-[11px] leading-tight ${
+                        st.done
+                          ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-950 dark:text-emerald-200 font-semibold'
+                          : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500'
+                      }`}
+                    >
+                      <span className="font-mono block text-[10px] opacity-75">Étape {st.id}</span>
+                      <span>{st.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {/* Collapsible Secondary Drawer: Carnet souvenir, Historique, Partage famille, Budget détaillé, PDF, Suppression */}
       {showOptionsDrawer && (
@@ -1419,38 +1994,43 @@ export function JourneyHubView({
                   <span>Carnet souvenir ({logbookSummary.progressPct} %)</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSubTab('reservations');
-                    setShowOptionsDrawer(false);
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Réservations &amp; Notifications ({folderReservations.length})</span>
-                </button>
+                {!isCompletedLocked && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubTab('reservations');
+                        setShowOptionsDrawer(false);
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Réservations &amp; Notifications ({folderReservations.length})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedLifecycle((v) => !v)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>
+                        {showAdvancedLifecycle
+                          ? 'Masquer budget & partage avancé'
+                          : 'Budget détaillé, dépenses & partage famille'}
+                      </span>
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
-                  onClick={() => setShowAdvancedLifecycle((v) => !v)}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
-                >
-                  <Wallet className="w-3.5 h-3.5" />
-                  <span>
-                    {showAdvancedLifecycle
-                      ? 'Masquer budget & partage avancé'
-                      : 'Budget détaillé, dépenses & partage famille'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
+                  disabled={!hasPaidBalance}
                   onClick={() => window.print()}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-teal-700 text-white"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-teal-700 text-white disabled:opacity-45"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Exporter PDF</span>
+                  <span>{hasPaidBalance ? 'Exporter PDF' : 'PDF après paiement'}</span>
                 </button>
               </>
             )}
@@ -1850,7 +2430,7 @@ export function JourneyHubView({
                               <CheckCircle2 className="w-3 h-3" />
                               <span>Numéro vérifié (OTP)</span>
                             </span>
-                          ) : (
+                          ) : otpServiceAvailable ? (
                             <button
                               type="button"
                               onClick={() => setShowOtpModal(true)}
@@ -1858,6 +2438,10 @@ export function JourneyHubView({
                             >
                               Vérifier par OTP (WhatsApp / SMS)
                             </button>
+                          ) : (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Confirmation WhatsApp manuelle lors du traitement Amaro
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1999,11 +2583,10 @@ export function JourneyHubView({
                         </option>
                       ))}
                     </select>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={expAmount}
-                      onChange={(e) => setExpAmount(Number(e.target.value))}
+                      onValueChange={(v) => setExpAmount(v)}
                       className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
                     />
                   </div>
@@ -2172,13 +2755,13 @@ export function JourneyHubView({
                   onChange={(e) => {
                     const next = e.target.value;
                     setCountryCode(next);
-                    const c = COUNTRIES_REGISTRY.find((x) => x.code === next);
+                    const c = countriesRegistry.find((x) => x.code === next);
                     if (c?.cities[0]) setPrimaryCityId(c.cities[0].id);
                     if (c?.currency) setFolderCurrency(c.currency as CurrencyCode);
                   }}
                   className="min-h-[44px] px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                 >
-                  {COUNTRIES_REGISTRY.map((c) => (
+                  {countriesRegistry.map((c) => (
                     <option key={c.code} value={c.code}>
                       {c.nameFr}
                     </option>
@@ -2228,12 +2811,11 @@ export function JourneyHubView({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Voyageurs
               </label>
-              <input
-                type="number"
+              <NumericField
                 min={1}
                 max={50}
                 value={travelersCount}
-                onChange={(e) => setTravelersCount(Math.max(1, Number(e.target.value)))}
+                onValueChange={(v) => setTravelersCount(v)}
                 required
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
@@ -2243,11 +2825,10 @@ export function JourneyHubView({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Budget global prévu
               </label>
-              <input
-                type="number"
+              <NumericField
                 min={0}
                 value={totalBudget}
-                onChange={(e) => setTotalBudget(Math.max(0, Number(e.target.value)))}
+                onValueChange={(v) => setTotalBudget(v)}
                 required
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
@@ -2257,11 +2838,10 @@ export function JourneyHubView({
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Budget journalier cible
               </label>
-              <input
-                type="number"
+              <NumericField
                 min={0}
                 value={dailyBudget}
-                onChange={(e) => setDailyBudget(Math.max(0, Number(e.target.value)))}
+                onValueChange={(v) => setDailyBudget(v)}
                 required
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
@@ -2312,6 +2892,31 @@ export function JourneyHubView({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Heure d’atterrissage prévue (optionnel, ex. 14:30)
+              </label>
+              <input
+                type="time"
+                value={arrivalFlightTime}
+                onChange={(e) => setArrivalFlightTime(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Heure du vol retour prévue (optionnel, ex. 21:15)
+              </label>
+              <input
+                type="time"
+                value={returnFlightTime}
+                onChange={(e) => setReturnFlightTime(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              />
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Préférences et rythme souhaité
@@ -2357,6 +2962,64 @@ export function JourneyHubView({
           </div>
         )}
 
+      {!activeFolder && offlineSnapshot && (
+        <section className="no-print p-5 rounded-2xl bg-slate-900 text-slate-100 border border-slate-700 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
+              <h3 className="font-display text-sm font-bold text-white">
+                Carnet Hors-Ligne de Sécurité ({offlineSnapshot.countryName})
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-slate-300">
+              Synchronisé le {new Date(offlineSnapshot.savedAtIso).toLocaleString('fr-FR')}
+            </span>
+          </div>
+          {offlineSnapshot.emergencyNumbers.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {offlineSnapshot.emergencyNumbers.map((em, idx) => (
+                <a
+                  key={`${em.serviceFr}-${idx}`}
+                  href={`tel:${em.number.replace(/\s+/g, '')}`}
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center justify-between gap-2 text-xs transition-colors"
+                >
+                  <span className="font-medium text-slate-200 truncate">{em.serviceFr}</span>
+                  <span className="font-mono font-bold text-amber-300 inline-flex items-center gap-1 shrink-0">
+                    <Phone className="w-3.5 h-3.5" />
+                    {em.number}
+                  </span>
+                </a>
+              ))}
+            </div>
+          )}
+          {offlineSnapshot.confirmedReservations.length > 0 && (
+            <div className="space-y-1.5 text-xs">
+              <p className="font-semibold text-teal-300">
+                Références de réservations enregistrées ({offlineSnapshot.confirmedReservations.length})
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {offlineSnapshot.confirmedReservations.map((res) => (
+                  <div
+                    key={res.id}
+                    className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-0.5"
+                  >
+                    <p className="font-bold text-white">{res.serviceTitle}</p>
+                    <p className="font-mono text-slate-300">
+                      {res.scheduledDate} · {res.scheduledTime} · {res.paymentStatus}
+                    </p>
+                    {(res.onlinePaymentRef || res.clientTxRef) && (
+                      <p className="font-mono text-amber-300">
+                        Réf : {res.onlinePaymentRef || res.clientTxRef}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* =====================================================================
           SUB-TAB 1: PARCOURS GUIDÉ CHRONOLOGIQUE EN 5 ÉTAPES
          ===================================================================== */}
@@ -2382,22 +3045,36 @@ export function JourneyHubView({
           }
           onDeleteItem={onDeleteJourneyItem}
           onUpdateItem={onUpdateJourneyItem}
+          onUpdateFolderDatesOrCity={
+            activeFolder && onUpdateFolderDatesOrCity
+              ? (payload) => onUpdateFolderDatesOrCity(activeFolder.id, payload)
+              : undefined
+          }
           onSubmitPlannedItems={onSubmitPlannedItems}
           onOpenReservationsTab={() => setSubTab('reservations')}
+          onOpenJournalTab={() => setSubTab('journal')}
+          onExportPdf={() => window.print()}
+          forcedStepRequest={guidedStepRequest}
+          lastValidatedStage={lastValidatedStage}
           dossierFeeSection={
             activeFolder ? (
-              <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 space-y-3">
+              <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                    Déclaration des frais de dossier ({formatMoney(budgetBreakdown.dossierFeeAmountXof, 'XOF')})
-                  </h4>
+                  <div className="space-y-0.5">
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Frais d’ouverture de dossier ({formatMoney(budgetBreakdown.dossierFeeAmountXof, 'XOF')})
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Montant déduit à 100 % de votre facture finale (remboursé si aucune prestation n’est disponible).
+                    </p>
+                  </div>
                   <span className="px-2.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-xs font-bold">
                     {budgetBreakdown.effectiveFeeStatus === 'validated'
-                      ? 'Validé (déductible)'
+                      ? 'Validé et déduit'
                       : budgetBreakdown.effectiveFeeStatus === 'in_verification' ||
                         budgetBreakdown.effectiveFeeStatus === 'declared'
-                      ? 'Déclaré · En vérification'
-                      : 'À déclarer'}
+                      ? 'Reçu · Vérification en cours'
+                      : 'À régler pour lancer'}
                   </span>
                 </div>
 
@@ -2441,42 +3118,60 @@ export function JourneyHubView({
                 {(budgetBreakdown.effectiveFeeStatus === 'declared' ||
                   budgetBreakdown.effectiveFeeStatus === 'in_verification') && (
                   <p className="text-xs text-amber-800 dark:text-amber-200 font-medium">
-                    Votre règlement est enregistré et en cours de vérification par l’équipe AMARO avant l’envoi de vos réservations.
+                    Votre versement est bien enregistré et en cours de vérification. Dès confirmation, vous pourrez envoyer vos demandes ci-dessous.
                   </p>
                 )}
 
                 {['pending', 'not_required', 'rejected', 'unpaid'].includes(
                   budgetBreakdown.effectiveFeeStatus
                 ) && (
-                  <form onSubmit={(e) => void handleDeclareDossierFee(e)} className="space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                      <select
-                        value={feePaymentMethod}
-                        onChange={(e) => setFeePaymentMethod(e.target.value)}
-                        className="min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      >
-                        {Array.from(
-                          new Set([
-                            ...(currentCountry.paymentMethods || []),
-                            'Virement bancaire',
-                            'Carte bancaire',
-                          ])
-                        ).map((pm) => (
-                          <option key={pm} value={pm}>
-                            {pm}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        required
-                        minLength={2}
-                        value={feePayerName}
-                        onChange={(e) => setFeePayerName(e.target.value)}
-                        placeholder="Nom du titulaire payeur *"
-                        className="min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      />
+                  <form onSubmit={(e) => void handleDeclareDossierFee(e)} className="space-y-3">
+                    {!gatewayStatus?.configured && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        1. Envoyez {formatMoney(budgetBreakdown.dossierFeeAmountXof, 'XOF')} via Wave, Orange Money ou MTN, puis 2. remplissez ces 4 informations pour confirmer :
+                      </p>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Moyen utilisé
+                        </label>
+                        <select
+                          value={feePaymentMethod}
+                          onChange={(e) => setFeePaymentMethod(e.target.value)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                        >
+                          {Array.from(
+                            new Set([
+                              ...(currentCountry.paymentMethods || []),
+                              'Virement bancaire',
+                              'Carte bancaire',
+                            ])
+                          ).map((pm) => (
+                            <option key={pm} value={pm}>
+                              {pm}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Votre nom complet *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          value={feePayerName}
+                          onChange={(e) => setFeePayerName(e.target.value)}
+                          placeholder="Ex. Kouadio Yao"
+                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                        />
+                      </div>
                       <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Votre téléphone *
+                        </label>
                         <input
                           type="tel"
                           required
@@ -2485,35 +3180,40 @@ export function JourneyHubView({
                             setFeePayerPhone(e.target.value);
                             setIsPhoneVerified(false);
                           }}
-                          placeholder={`Téléphone (${currentCountry.protocols?.dialingCode || '+225'})`}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                          placeholder={`Ex. ${currentCountry.protocols?.dialingCode || '+225'} 07...`}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
                         />
                         <div className="text-xs">
                           {isPhoneVerified ? (
                             <span className="text-emerald-700 dark:text-emerald-400 font-semibold inline-flex items-center gap-1">
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Vérifié (OTP)</span>
+                              <span>Numéro vérifié</span>
                             </span>
-                          ) : (
+                          ) : otpServiceAvailable ? (
                             <button
                               type="button"
                               onClick={() => setShowOtpModal(true)}
                               className="text-teal-700 dark:text-teal-400 font-semibold hover:underline"
                             >
-                              Vérifier par OTP
+                              Recevoir un code SMS/WhatsApp
                             </button>
-                          )}
+                          ) : null}
                         </div>
                       </div>
-                      <input
-                        type="text"
-                        required
-                        minLength={4}
-                        value={feeTxRef}
-                        onChange={(e) => setFeeTxRef(e.target.value)}
-                        placeholder="Référence transaction *"
-                        className="min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
-                      />
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Code reçu par SMS *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={4}
+                          value={feeTxRef}
+                          onChange={(e) => setFeeTxRef(e.target.value)}
+                          placeholder="Ex. TXN-849201"
+                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                        />
+                      </div>
                     </div>
                     <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
                       <input
@@ -2529,7 +3229,7 @@ export function JourneyHubView({
                           onClick={() => onOpenLegalDoc?.('cgv_client')}
                           className="underline font-bold"
                         >
-                          CGV Client
+                          Conditions générales
                         </button>{' '}
                         et la{' '}
                         <button
@@ -2542,15 +3242,32 @@ export function JourneyHubView({
                         .
                       </span>
                     </label>
-                    <button
-                      type="submit"
-                      disabled={!acceptedCgvForFee || declaringFee}
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0B192C] text-white text-xs font-bold disabled:opacity-50"
-                    >
-                      {declaringFee
-                        ? 'Transmission...'
-                        : 'Déclarer mon règlement des frais de dossier'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {gatewayStatus?.configured && (
+                        <button
+                          type="button"
+                          disabled={!acceptedCgvForFee || onlineFeeCheckoutBusy}
+                          onClick={() => void handleStartOnlineDossierFeeCheckout()}
+                          className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50"
+                        >
+                          <CreditCard className="w-4 h-4" />
+                          <span>
+                            {onlineFeeCheckoutBusy
+                              ? 'Ouverture du paiement...'
+                              : `Payer en ligne maintenant (${gatewayStatus.modeLabel})`}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={!acceptedCgvForFee || declaringFee}
+                        className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0B192C] text-white text-xs font-bold disabled:opacity-50"
+                      >
+                        {declaringFee
+                          ? 'Enregistrement...'
+                          : 'Confirmer mon versement'}
+                      </button>
+                    </div>
                   </form>
                 )}
               </div>
@@ -2606,11 +3323,10 @@ export function JourneyHubView({
                   <label className="block text-xs font-medium mb-1">
                     Budget global ({activeFolder.currency})
                   </label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
-                    value={editTotal}
-                    onChange={(e) => setEditTotal(e.target.value)}
+                    value={Number(editTotal) || 0}
+                    onValueChange={(v) => setEditTotal(String(v))}
                     className="w-full min-h-[44px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
@@ -2618,11 +3334,10 @@ export function JourneyHubView({
                   <label className="block text-xs font-medium mb-1">
                     Budget journalier ({activeFolder.currency})
                   </label>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
-                    value={editDaily}
-                    onChange={(e) => setEditDaily(e.target.value)}
+                    value={Number(editDaily) || 0}
+                    onValueChange={(v) => setEditDaily(String(v))}
                     className="w-full min-h-[44px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
@@ -3124,8 +3839,115 @@ export function JourneyHubView({
       {/* =====================================================================
           SUB-TAB 2: CARNET DE VOYAGE ÉLECTRONIQUE & EXPORT PDF SOUVENIR
          ===================================================================== */}
-      {activeFolder && subTab === 'journal' && (
+      {activeFolder && subTab === 'journal' && !hasPaidBalance && !isCompletedLocked && (
+        <section className="no-print p-6 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 rounded-2xl space-y-3">
+          <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-300">
+            <Lock className="w-5 h-5 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h2 className="font-display text-lg font-bold">
+                Carnet de voyage complet disponible après règlement du dossier
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Votre carnet électronique, vos bons de confirmation et l’export PDF sont débloqués automatiquement dès que votre paiement de dossier est confirmé.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('reservations')}
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
+          >
+            <CreditCard className="w-4 h-4" />
+            <span>Voir mes réservations &amp; paiements</span>
+          </button>
+        </section>
+      )}
+
+      {activeFolder && subTab === 'journal' && (hasPaidBalance || isCompletedLocked) && (
         <div className="space-y-6 print-souvenir-sheet">
+          {offlineSnapshot && (
+            <section className="no-print p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-teal-700 dark:text-teal-400">
+                    <WifiOff className="w-4 h-4 shrink-0" />
+                    <span>Carnet Hors-Ligne de Sécurité ({offlineSnapshot.countryName})</span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Mémorisé localement pour un accès sans réseau le{' '}
+                    <span className="font-mono">
+                      {new Date(offlineSnapshot.savedAtIso).toLocaleString('fr-FR')}
+                    </span>
+                    .
+                  </p>
+                </div>
+                {onClearOfflineSnapshot && (
+                  <button
+                    type="button"
+                    onClick={onClearOfflineSnapshot}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    Effacer le cache hors-ligne de cet appareil
+                  </button>
+                )}
+              </div>
+
+              {offlineSnapshot.emergencyNumbers.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Numéros d’urgence accessibles hors-ligne
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {offlineSnapshot.emergencyNumbers.map((em, idx) => (
+                      <a
+                        key={`${em.serviceFr}-${idx}`}
+                        href={`tel:${em.number.replace(/\s+/g, '')}`}
+                        className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs hover:border-teal-500 transition-colors"
+                      >
+                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                          {em.serviceFr}
+                        </span>
+                        <span className="font-mono font-bold text-teal-700 dark:text-teal-400 inline-flex items-center gap-1 shrink-0">
+                          <Phone className="w-3.5 h-3.5" />
+                          {em.number}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {offlineSnapshot.confirmedReservations.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Références et reçus disponibles hors-ligne ({offlineSnapshot.confirmedReservations.length})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {offlineSnapshot.confirmedReservations.map((res) => (
+                      <div
+                        key={res.id}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-0.5"
+                      >
+                        <p className="font-bold text-slate-900 dark:text-slate-100">
+                          {res.serviceTitle}
+                        </p>
+                        <p className="font-mono text-slate-600 dark:text-slate-400">
+                          {res.scheduledDate} · {res.scheduledTime} · {formatMoney(res.totalAmount, res.currency)}
+                        </p>
+                        <p className="font-mono text-teal-700 dark:text-teal-400">
+                          Statut : {res.status} / Paiement : {res.paymentStatus}
+                          {(res.onlinePaymentRef || res.clientTxRef)
+                            ? ` · Réf ${res.onlinePaymentRef || res.clientTxRef}`
+                            : ''}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Souvenir Print Header (Visible on screen & formatted cleanly on PDF export) */}
           <section className="p-6 sm:p-8 bg-[#0B192C] text-white rounded-2xl border border-slate-800 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
@@ -3499,1214 +4321,262 @@ export function JourneyHubView({
               ))}
             </div>
           </section>
+          {/* D3: Partager mon carnet sur le fil public (anonymisé + modéré + révocable) */}
+          <section className="no-print p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Partager mon carnet avec d’autres voyageurs (anonymisé)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Vos coordonnées (téléphone, e-mail, références de paiement) sont retirées automatiquement avant vérification par l’équipe AMARO.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-teal-700 text-white"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Télécharger mon carnet (PDF)</span>
+              </button>
+            </div>
+
+            {onSharePublicCarnet && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!publicShareConsent || !publicShareContent.trim()) return;
+                  setSharingPublic(true);
+                  try {
+                    const created = await onSharePublicCarnet({
+                      folderId: activeFolder.id,
+                      title: publicShareTitle.trim() || `Carnet de séjour — ${activeFolder.primaryCityId}`,
+                      content: publicShareContent.trim(),
+                      cityId: activeFolder.primaryCityId,
+                    });
+                    if (created) {
+                      setPublicShareTitle('');
+                      setPublicShareContent('');
+                      setPublicShareConsent(false);
+                    }
+                  } finally {
+                    setSharingPublic(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <input
+                  type="text"
+                  value={publicShareTitle}
+                  onChange={(e) => setPublicShareTitle(e.target.value)}
+                  maxLength={140}
+                  placeholder={`Titre du récit (ex. : Mes 4 jours à ${activeFolder.primaryCityId})`}
+                  className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                />
+                <textarea
+                  rows={3}
+                  value={publicShareContent}
+                  onChange={(e) => setPublicShareContent(e.target.value)}
+                  required
+                  maxLength={2000}
+                  placeholder="Partagez vos coups de cœur, conseils pratiques et étapes marquantes..."
+                  className="w-full p-3 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                />
+                {publicShareContent.trim().length > 0 && (() => {
+                  const preview = stripPiiForPublicCarnet(publicShareContent, activeFolder.title);
+                  return (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                      <p className="font-semibold text-teal-800 dark:text-teal-300">
+                        Aperçu public anonymisé (signé « {preview.anonymizedAuthorName} ») :
+                      </p>
+                      <p className="text-slate-600 dark:text-slate-300">{preview.sanitizedText}</p>
+                    </div>
+                  );
+                })()}
+                <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={publicShareConsent}
+                    onChange={(e) => setPublicShareConsent(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    J’accepte de publier ce carnet anonymisé pour inspirer les voyageurs (retirable à tout moment en un clic).
+                  </span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={!publicShareConsent || !publicShareContent.trim() || sharingPublic}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>{sharingPublic ? 'Envoi...' : 'Publier pour les autres voyageurs'}</span>
+                </button>
+              </form>
+            )}
+
+            {publicCommunityPosts.filter((p) => p.sourceFolderId === activeFolder.id && !p.revoked).length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Vos partages publics liés à ce dossier :
+                </p>
+                {publicCommunityPosts
+                  .filter((p) => p.sourceFolderId === activeFolder.id && !p.revoked)
+                  .map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <strong className="block text-slate-900 dark:text-white">{p.title}</strong>
+                        <span className="text-slate-500">
+                          Statut :{' '}
+                          <strong>
+                            {p.moderationStatus === 'approved'
+                              ? 'Publié'
+                              : p.moderationStatus === 'rejected'
+                              ? 'Refusé'
+                              : 'En attente de validation'}
+                          </strong>
+                        </span>
+                      </div>
+                      {onRevokePublicCarnet && (
+                        <button
+                          type="button"
+                          onClick={() => void onRevokePublicCarnet(p.id)}
+                          className="min-h-[40px] px-3 py-1 font-semibold text-rose-700 bg-rose-50 dark:bg-rose-950/40 dark:text-rose-300 rounded-lg"
+                        >
+                          Retirer du fil public
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {publicCommunityPosts.filter((p) => p.moderationStatus === 'approved' && !p.revoked).length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Carnets partagés par la communauté :
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {publicCommunityPosts
+                    .filter((p) => p.moderationStatus === 'approved' && !p.revoked)
+                    .slice(0, 4)
+                    .map((p) => (
+                      <article
+                        key={p.id}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1"
+                      >
+                        <strong className="block text-slate-900 dark:text-white">{p.title}</strong>
+                        <p className="text-slate-500 capitalize">
+                          Par {p.authorName} · {p.cityId}
+                        </p>
+                        <p className="text-slate-700 dark:text-slate-300 line-clamp-3">
+                          {p.content}
+                        </p>
+                      </article>
+                    ))}
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       )}
 
       {/* =====================================================================
           SUB-TAB 3: SUIVRE MES RÉSERVATIONS, REÇUS ÉLECTRONIQUES & MES NOTIFICATIONS
          ===================================================================== */}
-      {activeFolder && subTab === 'reservations' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start no-print">
-          <section className="lg:col-span-7 space-y-4">
-            <div className="space-y-1">
-              <p className="text-xs font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-400">
-                Chronologie Contractuelle · Statut Global : {dossierGlobalConfirmation.badge}
-              </p>
-              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                Suivre mes réservations ({folderReservations.length})
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Confirmées : <strong>{dossierGlobalConfirmation.confirmedCount}</strong> · En attente :{' '}
-                <strong>{dossierGlobalConfirmation.pendingCount}</strong> · Indisponibles/Expirées :{' '}
-                <strong>{dossierGlobalConfirmation.failedCount}</strong>. Aucun débit sans disponibilité validée.
-              </p>
-            </div>
-
-            {/* Dependent Services & Partial Confirmation 3-Choice Banner (Lot 1.5 & Bloc 3) */}
-            {(dossierGlobalConfirmation.failedCount > 0 ||
-              dossierGlobalConfirmation.dependentWarnings.length > 0) && (
-              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-3 text-xs">
-                <p className="font-bold text-amber-950 dark:text-amber-200">
-                  Confirmation partielle détectée — Vous gardez le choix complet :
-                </p>
-                {dossierGlobalConfirmation.dependentWarnings.map((w, i) => (
-                  <p key={i} className="text-amber-900 dark:text-amber-300">
-                    • {w}
-                  </p>
-                ))}
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const firstFailed = folderReservations.find(
-                        (r) => r.status === 'rejected' || r.dispatchStatus === 'expired'
-                      );
-                      if (firstFailed) void handleFetchSmartAlternatives(firstFailed, false);
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-[#0B192C] text-white font-bold"
-                  >
-                    1. Chercher une alternative disponible
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onNotify?.(
-                        'Vous avez choisi de conserver uniquement les prestations déjà confirmées de votre dossier.'
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold"
-                  >
-                    2. Continuer avec ce qui est confirmé
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onUpdateFolderStatus(activeFolder.id, 'cancelled_by_client')}
-                    className="px-3 py-1.5 rounded-lg bg-rose-100 text-rose-800 font-bold"
-                  >
-                    3. Abandonner le dossier
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Server Smart Alternatives Drawer + Before/After Recalculation Approval (Lot 1.3 & 1.4) */}
-            {altDrawerRes && (
-              <div className="p-5 rounded-2xl bg-teal-50/80 dark:bg-slate-900 border-2 border-teal-400 dark:border-teal-700 space-y-4 text-xs">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="font-bold text-sm text-slate-900 dark:text-white">
-                      Alternatives réelles pour « {altDrawerRes.serviceTitle} » ({altDrawerRes.cityId})
-                    </p>
-                    <p className="text-slate-600 dark:text-slate-300">
-                      Jusqu’à 3 options compatibles (priorité aux Partenaires AMARO conventionnés et respect du transporteur principal unique).
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAltDrawerRes(null);
-                      setRecalcPreview(null);
-                    }}
-                    className="p-1 text-slate-500"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {loadingAlts ? (
-                  <p className="text-slate-500">Recherche des disponibilités réelles du catalogue...</p>
-                ) : serverAlternatives.length === 0 ? (
-                  <div className="space-y-2">
-                    <p className="text-amber-900 dark:text-amber-300 font-medium">
-                      {altEmptyReason ||
-                        'Aucune alternative exacte disponible dans cette ville et ce budget.'}
-                    </p>
-                    {!broadenAltSearch && (
-                      <button
-                        type="button"
-                        onClick={() => void handleFetchSmartAlternatives(altDrawerRes, true)}
-                        className="px-3.5 py-2 rounded-lg bg-[#0B192C] text-white font-bold"
-                      >
-                        Élargir la recherche (villes voisines / budget élargi)
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {serverAlternatives.map((alt) => (
-                      <div
-                        key={alt.id}
-                        className="p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div>
-                          <strong className="text-slate-900 dark:text-white block">
-                            {alt.title}{' '}
-                            {alt.dataOrigin === 'verified_partner' ? '· Partenaire AMARO' : ''}
-                          </strong>
-                          <span className="text-slate-500 capitalize">
-                            {alt.cityId} ·{' '}
-                            {alt.priceKnown === false
-                              ? 'Tarif sur demande'
-                              : formatMoney(alt.priceAmount, alt.currency)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handlePreviewRecalculation(altDrawerRes, alt)}
-                          className="px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-bold"
-                        >
-                          Vérifier l’impact avant/après
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {recalcPreview && (
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-950 border border-amber-300 dark:border-amber-700 space-y-2.5">
-                    <p className="font-bold text-slate-900 dark:text-white">
-                      Résumé Avant / Après (Amaro Journey Brain) :
-                    </p>
-                    <p className="text-slate-700 dark:text-slate-300">{recalcPreview.summaryFr}</p>
-                    <p className="font-mono">
-                      Avant : {formatMoney(recalcPreview.beforeTotalXof, 'XOF')} → Après :{' '}
-                      {formatMoney(recalcPreview.afterTotalXof, 'XOF')} (Différence :{' '}
-                      <strong>
-                        {recalcPreview.deltaXof >= 0 ? '+' : ''}
-                        {formatMoney(recalcPreview.deltaXof, 'XOF')}
-                      </strong>
-                      )
-                    </p>
-                    {recalcPreview.conflicts.map((c, idx) => (
-                      <p key={idx} className="text-rose-700 font-semibold">
-                        • Conflit horaire/règle : {c}
-                      </p>
-                    ))}
-                    {recalcPreview.warnings.map((w, idx) => (
-                      <p key={idx} className="text-amber-700">
-                        • Vigilance : {w}
-                      </p>
-                    ))}
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={!recalcPreview.valid}
-                        onClick={async () => {
-                          if (activeFolder) {
-                            await authorizedFetch(
-                              `/api/amaro/folders/${encodeURIComponent(activeFolder.id)}/recalculate`,
-                              {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                  confirmApply: true,
-                                  replacedServiceId: recalcPreview.forReservation.serviceId,
-                                  replacementServiceId: recalcPreview.candidate.id,
-                                  scheduledDate: recalcPreview.forReservation.scheduledDate,
-                                  scheduledTime: recalcPreview.forReservation.scheduledTime,
-                                  participants: recalcPreview.forReservation.participants,
-                                }),
-                              }
-                            ).catch(() => {});
-                          }
-                          await onRequestAlternativeItem(
-                            recalcPreview.candidate,
-                            recalcPreview.forReservation.scheduledDate,
-                            recalcPreview.forReservation.scheduledTime,
-                            recalcPreview.forReservation.participants
-                          );
-                          setAltDrawerRes(null);
-                          setRecalcPreview(null);
-                        }}
-                        className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold"
-                      >
-                        Confirmer et demander cette alternative
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRecalcPreview(null)}
-                        className="px-3 py-2 rounded-lg border border-slate-300"
-                      >
-                        Annuler
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {folderReservations.length === 0 ? (
-              <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl text-xs text-slate-600 dark:text-slate-400 space-y-3">
-                <p>Aucune demande de réservation active pour ce dossier (0 réservation).</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowNewFolderForm(true);
-                    setTimeout(() => {
-                      document
-                        .getElementById('create-new-folder-form')
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }, 50);
-                  }}
-                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl"
-                >
-                  <FolderPlus className="w-4 h-4" />
-                  <span>Créer un nouveau dossier de voyage</span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {folderReservations.map((res) => {
-                  const busy = busyReservationId === res.id;
-                  const onRequestPrice = isPriceOnRequestSnapshot(res.pricingSnapshot);
-                  const stepIdx =
-                    res.status === 'pending_provider'
-                      ? 1
-                      : res.status === 'alternative_proposed'
-                      ? 2
-                      : res.status === 'accepted' || res.status === 'awaiting_payment'
-                      ? res.paymentStatus === 'initiated' || res.paymentStatus === 'pending'
-                        ? 4
-                        : 3
-                      : res.status === 'confirmed' || res.paymentStatus === 'succeeded'
-                      ? 5
-                      : 0;
-
-                  const nextActorLabel =
-                    res.status === 'pending_provider'
-                      ? 'Prestataire / Conciergerie AMARO (vérification de disponibilité)'
-                      : res.status === 'alternative_proposed'
-                      ? 'Vous (accepter ou refuser la proposition alternative)'
-                      : (res.status === 'accepted' || res.status === 'awaiting_payment') &&
-                        res.paymentStatus === 'unpaid'
-                      ? 'Vous (demander le règlement encadré)'
-                      : res.paymentStatus === 'initiated' || res.paymentStatus === 'pending'
-                      ? 'Administration financière AMARO (vérification d’encaissement)'
-                      : res.paymentStatus === 'succeeded'
-                      ? 'Aucune action — Réservation et paiement confirmés'
-                      : res.status === 'rejected'
-                      ? 'Vous (choisir une alternative disponible si souhaité)'
-                      : 'Clôturée';
-
-                  const suggestedAlternatives =
-                    res.status === 'rejected'
-                      ? catalogue
-                          .filter(
-                            (c) =>
-                              c.cityId === res.cityId &&
-                              c.category === res.category &&
-                              c.id !== res.serviceId &&
-                              c.dataOrigin !== 'demo_test' &&
-                              (c.category !== 'transport' ||
-                                !activeTransportProvider ||
-                                c.providerId === activeTransportProvider.providerId)
-                          )
-                          .slice(0, 3)
-                      : [];
-
-                  return (
-                    <article
-                      key={res.id}
-                      className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span>
-                          Réf. <span className="font-mono">{res.id.slice(0, 14)}</span> ·{' '}
-                          {res.scheduledDate} à {res.scheduledTime} · {res.participants} pers. ·{' '}
-                          <strong className="capitalize">{res.cityId}</strong>
-                        </span>
-                        {res.referralCode && (
-                          <span className="font-mono text-xs text-teal-700 dark:text-teal-400">
-                            Code partenaire : {res.referralCode}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="space-y-1">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                          {res.serviceTitle}
-                        </h3>
-                        {(() => {
-                          const selLines = parseSelectedOffersJson(res.selectedOffersJson);
-                          return (
-                            <div className="text-xs text-slate-600 dark:text-slate-300 space-y-0.5 tabular-nums">
-                              {selLines.length > 0 && (
-                                <p>
-                                  Offres demandées :{' '}
-                                  <strong>
-                                    {selLines
-                                      .map((ln) =>
-                                        typeof ln.acceptedQuantity === 'number' &&
-                                        ln.acceptedQuantity !== ln.quantity
-                                          ? `${ln.acceptedQuantity}/${ln.quantity}× ${ln.offerName}`
-                                          : `${ln.quantity}× ${ln.offerName}`
-                                      )
-                                      .join(' · ')}
-                                  </strong>
-                                  {res.hasPriceToVerify ? ' · Estimation (prix à vérifier)' : ''}
-                                </p>
-                              )}
-                              {res.checkOutDate && (
-                                <p>
-                                  Nuits : arrivée <span className="font-mono">{res.scheduledDate}</span>{' '}
-                                  → départ <span className="font-mono">{res.checkOutDate}</span>
-                                </p>
-                              )}
-                              {(res.pickupLocation || res.dropoffLocation) && (
-                                <p>
-                                  Prise en charge : {res.pickupLocation || 'À préciser'} →{' '}
-                                  {res.dropoffLocation || 'À préciser'}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </div>
-
-                      {/* Partial Offer Confirmation Notice (Partie B6) */}
-                      {res.isPartialAcceptance && (
-                        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-950 dark:text-amber-200 tabular-nums">
-                          <p className="font-semibold">
-                            Disponibilité partielle confirmée :{' '}
-                            <strong>
-                              {res.acceptedUnitsTotal ?? 1} unité
-                              {(res.acceptedUnitsTotal ?? 1) > 1 ? 's' : ''} disponible
-                              {(res.acceptedUnitsTotal ?? 1) > 1 ? 's' : ''} sur{' '}
-                              {res.requestedUnitsTotal ?? 1} demandée
-                              {(res.requestedUnitsTotal ?? 1) > 1 ? 's' : ''}
-                            </strong>
-                            . Le total a été recalculé automatiquement à{' '}
-                            <strong className="font-mono">
-                              {formatMoney(res.totalAmount, res.currency)}
-                            </strong>
-                            .
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            {res.status === 'alternative_proposed' && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusyReservationId(res.id);
-                                  try {
-                                    await onClientValidateReservation(res);
-                                  } finally {
-                                    setBusyReservationId(null);
-                                  }
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
-                              >
-                                Accepter les unités disponibles ({res.acceptedUnitsTotal ?? 1})
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void handleFetchSmartAlternatives(res, false)}
-                              className="px-3 py-1.5 rounded-lg bg-[#0B192C] text-white font-semibold"
-                            >
-                              Chercher un second établissement / véhicule complémentaire
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Visual Chronology Progress Bar (Partie 13) */}
-                      {stepIdx > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="grid grid-cols-5 gap-1">
-                            {[
-                              '1. Demande',
-                              '2. Disponibilité',
-                              '3. Validation',
-                              '4. Paiement',
-                              '5. Confirmée',
-                            ].map((lbl, idx) => {
-                              const active = idx + 1 <= stepIdx;
-                              return (
-                                <div key={lbl} className="space-y-1">
-                                  <div
-                                    className={`h-1.5 rounded-full ${
-                                      active
-                                        ? 'bg-teal-600 dark:bg-teal-400'
-                                        : 'bg-slate-200 dark:bg-slate-800'
-                                    }`}
-                                  />
-                                  <span className="block text-xs text-slate-500 truncate">
-                                    {lbl}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-xl text-xs space-y-1 text-slate-700 dark:text-slate-300">
-                        <p>
-                          État réservation :{' '}
-                          <strong>{RESERVATION_STATUS_LABELS[res.status]}</strong>
-                          {res.activationMode && (
-                            <span className="text-slate-500">
-                              {' '}
-                              ·{' '}
-                              {res.activationMode === 'level_c_instant'
-                                ? 'Niveau C (stock partenaire confirmé)'
-                                : res.activationMode === 'level_b_validation'
-                                ? 'Niveau B (validation prestataire pilote)'
-                                : 'Conciergerie annuaire'}
-                            </span>
-                          )}
-                        </p>
-                        {res.dispatchStatus && (
-                          <p className="text-xs text-slate-600 dark:text-slate-400">
-                            Suivi transmission prestataire :{' '}
-                            <strong>
-                              {res.dispatchStatus === 'prepared'
-                                ? 'Préparée pour transmission conciergerie'
-                                : res.dispatchStatus === 'sent'
-                                ? 'Transmise au prestataire'
-                                : res.dispatchStatus === 'send_failed'
-                                ? 'Incident d’envoi pris en charge par AMARO'
-                                : res.dispatchStatus === 'response_received'
-                                ? 'Réponse prestataire reçue'
-                                : res.dispatchStatus === 'accepted'
-                                ? 'Disponibilité acceptée'
-                                : res.dispatchStatus === 'expired'
-                                ? 'Délai prestataire expiré sans validation'
-                                : 'Indisponible'}
-                            </strong>
-                            {res.allocatedStockId
-                              ? ` · Unité réservée : ${res.allocatedStockId} (${res.allocatedUnits || 1})`
-                              : ''}
-                          </p>
-                        )}
-                        <p>
-                          État paiement :{' '}
-                          <strong>{PAYMENT_STATUS_LABELS[res.paymentStatus]}</strong>
-                        </p>
-                        <p>
-                          Prochaine action :{' '}
-                          <strong className="text-teal-800 dark:text-teal-300">
-                            {nextActorLabel}
-                          </strong>
-                        </p>
-                        <p className="font-mono tabular-nums pt-0.5">
-                          {onRequestPrice && res.totalAmount === 0 ? (
-                            <strong>
-                              Tarif sur demande / devis à confirmer par la conciergerie AMARO avant tout paiement
-                            </strong>
-                          ) : (
-                            <>
-                              Prestataire : {formatMoney(res.providerPrice, res.currency)} · Frais
-                              Amaro : {formatMoney(res.amaroFee, res.currency)} · Taxes :{' '}
-                              {formatMoney(res.taxAmount, res.currency)} → Total :{' '}
-                              <strong>{formatMoney(res.totalAmount, res.currency)}</strong>
-                            </>
-                          )}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Conditions : annulation libre tant que la prestation n’est pas confirmée ; après règlement, conditions d’annulation/remboursement selon le barème de l’établissement.
-                        </p>
-                      </div>
-
-                      {res.alternativeProposal && (
-                        <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-xl text-xs text-amber-900 dark:text-amber-200">
-                          Proposition / message prestataire : {res.alternativeProposal}
-                        </div>
-                      )}
-
-                      {/* Partie 16 & 17: Electronic Receipt (Strictly gated by paymentStatus === 'succeeded') */}
-                      <div className="p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
-                        {res.paymentStatus === 'succeeded' ? (
-                          <>
-                            <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold">
-                              <FileText className="w-4 h-4 shrink-0" />
-                              <span>
-                                Reçu électronique officiel AMARO disponible (paiement confirmé)
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={loadingReceiptId === res.id}
-                              onClick={() => void handleOpenElectronicReceipt(res)}
-                              className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              <span>
-                                {loadingReceiptId === res.id
-                                  ? 'Vérification...'
-                                  : 'Afficher / Télécharger PDF'}
-                              </span>
-                            </button>
-                          </>
-                        ) : (
-                          <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                            <Lock className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              Reçu électronique : délivré uniquement après confirmation réelle du paiement (aucun reçu anticipé).
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Contextual Identity Verification Status (Never blocks services that don't require ID) */}
-                      {(() => {
-                        const idMeta = identityByReservation[res.id];
-                        const categoryMayNeedId =
-                          res.category === 'accommodation' || res.category === 'transport';
-                        const idStatus = idMeta?.status || 'not_requested';
-                        const statusUi = IDENTITY_STATUS_META[idStatus];
-                        const isActionRequested =
-                          idStatus === 'requested' || idStatus === 'renewal_required';
-
-                        return (
-                          <div className="p-3.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="inline-flex items-center gap-1 font-semibold text-slate-800 dark:text-slate-200">
-                                  <ShieldCheck className="w-3.5 h-3.5 text-teal-600" />
-                                  <span>Identité voyageur :</span>
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-md border text-xs font-semibold ${statusUi.badgeClass}`}
-                                >
-                                  {statusUi.label}
-                                </span>
-                              </div>
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {isActionRequested
-                                  ? 'Le prestataire demande un justificatif d’identité pour finaliser cette réservation.'
-                                  : categoryMayNeedId
-                                  ? res.providerOwnerId === 'manual_concierge'
-                                    ? 'Établissement du répertoire public : aucune transmission externe automatique (coffre personnel facultatif).'
-                                    : 'Finalisation hébergement / transport : transmettez votre pièce uniquement si nécessaire, avec consentement explicite.'
-                                  : 'Aucune pièce d’identité requise pour cette prestation (accès libre sans blocage).'}
-                              </p>
-                            </div>
-
-                            {!['cancelled', 'refunded', 'rejected'].includes(res.status) &&
-                              (categoryMayNeedId || Boolean(idMeta)) && (
-                                <button
-                                  type="button"
-                                  onClick={() => setIdentityModalRes(res)}
-                                  className={`min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-xl transition-colors ${
-                                    isActionRequested
-                                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                                      : 'bg-[#0B192C] hover:bg-slate-800 text-white'
-                                  }`}
-                                >
-                                  <ShieldCheck className="w-3.5 h-3.5" />
-                                  <span>
-                                    {isActionRequested
-                                      ? 'Fournir le justificatif'
-                                      : idMeta &&
-                                        idMeta.status !== 'not_requested' &&
-                                        idMeta.status !== 'deleted_retention_policy'
-                                      ? 'Gérer mon justificatif'
-                                      : 'Justificatif d’identité'}
-                                  </span>
-                                </button>
-                              )}
-                          </div>
-                        );
-                      })()}
-
-                      {/* Automatic Same-City & Same-Category Alternatives if Rejected */}
-                      {res.status === 'rejected' && suggestedAlternatives.length > 0 && (
-                        <div className="p-4 bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded-xl space-y-2.5">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-teal-900 dark:text-teal-300">
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>
-                              Alternatives réelles disponibles dans la même localité ({res.cityId}) :
-                            </span>
-                          </div>
-                          <div className="space-y-2">
-                            {suggestedAlternatives.map((alt) => (
-                              <div
-                                key={alt.id}
-                                className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
-                              >
-                                <div>
-                                  <strong className="block text-slate-900 dark:text-slate-100">
-                                    {alt.title}
-                                  </strong>
-                                  <span className="text-slate-500">
-                                    {alt.priceKnown === false
-                                      ? 'Tarif sur demande'
-                                      : formatMoney(alt.priceAmount, alt.currency)}
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setBusyReservationId(res.id);
-                                    try {
-                                      await onRequestAlternativeItem(
-                                        alt,
-                                        res.scheduledDate,
-                                        res.scheduledTime,
-                                        res.participants
-                                      );
-                                    } finally {
-                                      setBusyReservationId(null);
-                                    }
-                                  }}
-                                  className="min-h-[44px] px-3.5 py-1.5 font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                                >
-                                  Demander cette alternative
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Client Actions according to strict state machine */}
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {res.status === 'alternative_proposed' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusyReservationId(res.id);
-                              try {
-                                await onClientValidateReservation(res);
-                              } finally {
-                                setBusyReservationId(null);
-                              }
-                            }}
-                            className="min-h-[44px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Accepter l’alternative</span>
-                          </button>
-                        )}
-
-                        {(res.status === 'accepted' || res.status === 'awaiting_payment') &&
-                          res.paymentStatus === 'unpaid' && (() => {
-                            const waveNum = cleanClientSettingValue(countrySetting?.waveNumber);
-                            const omNum = cleanClientSettingValue(countrySetting?.orangeMoneyNumber);
-                            const mtnNum = cleanClientSettingValue(countrySetting?.mtnMoneyNumber);
-                            const fallbackNum = cleanClientSettingValue(countrySetting?.amaroMobileMoneyNumber);
-                            const holder = cleanClientSettingValue(countrySetting?.amaroMobileMoneyHolder);
-                            const selectedMethod = resPayMethodByRes[res.id] || 'Wave';
-                            const txRef = resTxRefByRes[res.id] || '';
-                            const activeOperatorNumber =
-                              selectedMethod === 'Wave'
-                                ? waveNum || fallbackNum
-                                : selectedMethod === 'Orange Money'
-                                ? omNum || fallbackNum
-                                : mtnNum || fallbackNum;
-                            const dueNow =
-                              res.payNowAmount !== undefined ? res.payNowAmount : res.totalAmount;
-
-                            return (
-                              <div className="w-full p-4 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-3 text-xs">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-bold text-slate-900 dark:text-slate-100">
-                                    Règlement Mobile Money — Montant :{' '}
-                                    <span className="font-mono">
-                                      {formatMoney(dueNow, res.currency)}
-                                    </span>
-                                  </span>
-                                  {holder && (
-                                    <span className="text-slate-600 dark:text-slate-300">
-                                      Titulaire : <strong>{holder}</strong>
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                  <div>
-                                    <label className="block text-xs font-medium mb-1">
-                                      Opérateur utilisé
-                                    </label>
-                                    <select
-                                      value={selectedMethod}
-                                      onChange={(e) =>
-                                        setResPayMethodByRes((prev) => ({
-                                          ...prev,
-                                          [res.id]: e.target.value,
-                                        }))
-                                      }
-                                      className="w-full min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                                    >
-                                      <option value="Wave">Wave</option>
-                                      <option value="Orange Money">Orange Money</option>
-                                      <option value="MTN Mobile Money">MTN Mobile Money</option>
-                                    </select>
-                                  </div>
-
-                                  <div className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-center">
-                                    <span className="text-xs text-slate-500">
-                                      Numéro {selectedMethod} AMARO
-                                    </span>
-                                    <strong className="font-mono text-slate-900 dark:text-slate-100">
-                                      {activeOperatorNumber ||
-                                        'Confirmé par votre conseiller AMARO'}
-                                    </strong>
-                                  </div>
-
-                                  <div>
-                                    <label className="block text-xs font-medium mb-1">
-                                      Référence de la transaction *
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={txRef}
-                                      onChange={(e) =>
-                                        setResTxRefByRes((prev) => ({
-                                          ...prev,
-                                          [res.id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="Ex : TXN-CI-849201"
-                                      className="w-full min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
-                                    />
-                                  </div>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  disabled={busy || txRef.trim().length < 3}
-                                  onClick={async () => {
-                                    setBusyReservationId(res.id);
-                                    try {
-                                      await onClientInitiatePayment(res, {
-                                        paymentMethod: selectedMethod,
-                                        transactionRef: txRef.trim(),
-                                      });
-                                    } finally {
-                                      setBusyReservationId(null);
-                                    }
-                                  }}
-                                  className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-xl"
-                                >
-                                  Envoyer ma référence de paiement
-                                </button>
-                              </div>
-                            );
-                          })()}
-
-                        {(res.paymentStatus === 'initiated' || res.paymentStatus === 'pending') && (
-                          <div className="w-full p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-100 space-y-1">
-                            <p className="font-bold flex items-center gap-1.5">
-                              <Clock className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
-                              <span>Paiement en attente de validation</span>
-                            </p>
-                            <p>
-                              Règlement déclaré ({res.paymentMethodDeclared || 'Mobile Money'})
-                              {res.clientTxRef ? (
-                                <>
-                                  {' '}
-                                  · Référence : <strong className="font-mono">{res.clientTxRef}</strong>
-                                </>
-                              ) : null}
-                              . L’administrateur AMARO valide votre paiement dès vérification.
-                            </p>
-                          </div>
-                        )}
-
-                        {!['cancelled', 'refunded', 'confirmed', 'rejected'].includes(
-                          res.status
-                        ) && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusyReservationId(res.id);
-                              try {
-                                await onClientCancelReservation(res);
-                              } finally {
-                                setBusyReservationId(null);
-                              }
-                            }}
-                            className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 rounded-xl"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            <span>Annuler</span>
-                          </button>
-                        )}
-
-                        {onClientUpdateReservationOffers &&
-                          !['confirmed', 'cancelled', 'refunded', 'rejected'].includes(
-                            res.status
-                          ) &&
-                          res.paymentStatus !== 'succeeded' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (editingOffersResId === res.id) {
-                                  setEditingOffersResId(null);
-                                  return;
-                                }
-                                const svc = catalogue.find((c) => c.id === res.serviceId);
-                                const resolved = svc
-                                  ? resolveServiceOffers(svc, providerOffers)
-                                  : [];
-                                const existingLines = parseSelectedOffersJson(
-                                  res.selectedOffersJson
-                                );
-                                const nextQty: Record<string, number> = {};
-                                if (existingLines.length > 0) {
-                                  for (const ln of existingLines) {
-                                    nextQty[ln.offerId] = ln.quantity;
-                                  }
-                                } else if (resolved[0]) {
-                                  nextQty[resolved[0].id] = 1;
-                                }
-                                setEditOfferQuantities(nextQty);
-                                setEditOfferParticipants(res.participants || 2);
-                                setEditOfferCheckOutDate(res.checkOutDate || '');
-                                setEditingOffersResId(res.id);
-                              }}
-                              className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-xl"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>
-                                {editingOffersResId === res.id
-                                  ? 'Fermer l’édition'
-                                  : 'Modifier offres / quantités'}
-                              </span>
-                            </button>
-                          )}
-
-                        <button
-                          type="button"
-                          onClick={() => void handleFetchSmartAlternatives(res, false)}
-                          className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 rounded-xl"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Voir jusqu’à 3 alternatives</span>
-                        </button>
-                      </div>
-
-                      {/* Inline Unconfirmed Offer Selection Editor (Partie B6) */}
-                      {editingOffersResId === res.id &&
-                        onClientUpdateReservationOffers &&
-                        (() => {
-                          const svc = catalogue.find((c) => c.id === res.serviceId);
-                          const availOffers = svc
-                            ? resolveServiceOffers(svc, providerOffers)
-                            : [];
-                          const payloadOffers = Object.entries(editOfferQuantities)
-                            .filter(([, q]) => q > 0)
-                            .map(([offerId, quantity]) => ({ offerId, quantity }));
-
-                          return (
-                            <form
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                if (payloadOffers.length === 0) return;
-                                setSavingOfferEdit(true);
-                                try {
-                                  await onClientUpdateReservationOffers(res.id, {
-                                    participants: editOfferParticipants,
-                                    checkOutDate: editOfferCheckOutDate || undefined,
-                                    pickupLocation: res.pickupLocation,
-                                    dropoffLocation: res.dropoffLocation,
-                                    selectedOffers: payloadOffers,
-                                  });
-                                  setEditingOffersResId(null);
-                                } finally {
-                                  setSavingOfferEdit(false);
-                                }
-                              }}
-                              className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 text-xs"
-                            >
-                              <p className="font-semibold text-slate-900 dark:text-slate-100">
-                                Ajuster les offres et quantités demandées (tant que la demande n’est pas confirmée)
-                              </p>
-                              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900">
-                                {availOffers.map((off) => {
-                                  const q = editOfferQuantities[off.id] || 0;
-                                  return (
-                                    <div
-                                      key={off.id}
-                                      className="p-2.5 flex items-center justify-between gap-2"
-                                    >
-                                      <div>
-                                        <strong className="block text-slate-900 dark:text-slate-100">
-                                          {off.name}
-                                        </strong>
-                                        <span className="text-xs text-slate-500 tabular-nums">
-                                          {off.priceState === 'price_on_request' ||
-                                          off.priceAmount <= 0
-                                            ? OFFER_PRICE_STATE_LABELS.price_on_request
-                                            : `${off.priceAmount.toLocaleString('fr-FR')} ${
-                                                off.originalCurrency === 'XOF'
-                                                  ? 'FCFA'
-                                                  : off.originalCurrency
-                                              } · ${off.priceUnit}`}
-                                        </span>
-                                      </div>
-                                      <div className="inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 rounded-lg p-0.5">
-                                        <button
-                                          type="button"
-                                          disabled={q === 0}
-                                          onClick={() =>
-                                            setEditOfferQuantities((prev) => {
-                                              const next = Math.max(0, (prev[off.id] || 0) - 1);
-                                              const copy = { ...prev };
-                                              if (next === 0) delete copy[off.id];
-                                              else copy[off.id] = next;
-                                              return copy;
-                                            })
-                                          }
-                                          className="min-h-[44px] min-w-[28px] inline-flex items-center justify-center disabled:opacity-35"
-                                        >
-                                          <Minus className="w-3 h-3" />
-                                        </button>
-                                        <span className="w-5 text-center font-mono tabular-nums font-bold">
-                                          {q}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setEditOfferQuantities((prev) => ({
-                                              ...prev,
-                                              [off.id]: Math.min(20, (prev[off.id] || 0) + 1),
-                                            }))
-                                          }
-                                          className="min-h-[44px] min-w-[28px] inline-flex items-center justify-center"
-                                        >
-                                          <Plus className="w-3 h-3" />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                  <label className="block text-xs font-medium mb-1">
-                                    Nombre de voyageurs
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={50}
-                                    value={editOfferParticipants}
-                                    onChange={(e) =>
-                                      setEditOfferParticipants(
-                                        Math.max(1, Number(e.target.value) || 1)
-                                      )
-                                    }
-                                    className="w-full min-h-[44px] px-2.5 py-1 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                                  />
-                                </div>
-                                {res.category === 'accommodation' && (
-                                  <div>
-                                    <label className="block text-xs font-medium mb-1">
-                                      Date de départ
-                                    </label>
-                                    <input
-                                      type="date"
-                                      value={editOfferCheckOutDate}
-                                      onChange={(e) => setEditOfferCheckOutDate(e.target.value)}
-                                      className="w-full min-h-[44px] px-2.5 py-1 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                                    />
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="submit"
-                                  disabled={savingOfferEdit || payloadOffers.length === 0}
-                                  className="min-h-[44px] px-4 py-1.5 font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-lg"
-                                >
-                                  {savingOfferEdit
-                                    ? 'Mise à jour...'
-                                    : 'Enregistrer et recalculer'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingOffersResId(null)}
-                                  className="min-h-[44px] px-3 py-1.5 text-slate-500"
-                                >
-                                  Annuler
-                                </button>
-                              </div>
-                            </form>
-                          );
-                        })()}
-
-                      {/* Post-Stay Verified Review (6.3) & Private Provider Thank-You (9.4) */}
-                      {(res.status === 'confirmed' || res.paymentStatus === 'succeeded') && (
-                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                          {onSubmitTravelerReview &&
-                            !travelerReviews.some((rv) => rv.reservationId === res.id) && (
-                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 space-y-2">
-                                <p className="font-bold flex items-center gap-1">
-                                  <Star className="w-3.5 h-3.5 text-amber-500" />
-                                  Avis voyageur vérifié (après séjour)
-                                </p>
-                                <div className="flex gap-2">
-                                  <select
-                                    value={reviewRatingByRes[res.id] || 5}
-                                    onChange={(e) =>
-                                      setReviewRatingByRes((p) => ({
-                                        ...p,
-                                        [res.id]: Number(e.target.value),
-                                      }))
-                                    }
-                                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                                  >
-                                    {[5, 4, 3, 2, 1].map((n) => (
-                                      <option key={n} value={n}>
-                                        {n}/5
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <input
-                                    type="text"
-                                    value={reviewTextByRes[res.id] || ''}
-                                    onChange={(e) =>
-                                      setReviewTextByRes((p) => ({
-                                        ...p,
-                                        [res.id]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder="Votre retour honnête..."
-                                    className="flex-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                                  />
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const txt = (reviewTextByRes[res.id] || '').trim();
-                                    if (!txt) return;
-                                    await onSubmitTravelerReview({
-                                      reservation: res,
-                                      rating: reviewRatingByRes[res.id] || 5,
-                                      comment: txt,
-                                    });
-                                    setReviewTextByRes((p) => ({ ...p, [res.id]: '' }));
-                                  }}
-                                  className="px-3 py-1 rounded bg-[#0B192C] text-white font-semibold"
-                                >
-                                  Soumettre mon avis vérifié
-                                </button>
-                              </div>
-                            )}
-
-                          {onSendProviderThankYou && res.providerOwnerId !== 'manual_concierge' && (
-                            <div className="p-3 rounded-xl bg-amber-50/50 dark:bg-slate-950 space-y-2">
-                              <p className="font-bold flex items-center gap-1">
-                                <Heart className="w-3.5 h-3.5 text-rose-600" />
-                                Remerciement privé au prestataire (non public)
-                              </p>
-                              <input
-                                type="text"
-                                value={thankYouTextByRes[res.id] || ''}
-                                onChange={(e) =>
-                                  setThankYouTextByRes((p) => ({
-                                    ...p,
-                                    [res.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder="Un mot personnel pour l’équipe..."
-                                className="w-full px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                              />
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const msg = (thankYouTextByRes[res.id] || '').trim();
-                                  if (!msg) return;
-                                  await onSendProviderThankYou({
-                                    reservation: res,
-                                    message: msg,
-                                  });
-                                  setThankYouTextByRes((p) => ({ ...p, [res.id]: '' }));
-                                }}
-                                className="px-3 py-1 rounded bg-amber-600 text-white font-semibold"
-                              >
-                                Envoyer en privé
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* Partie 12: MES NOTIFICATIONS */}
-          <section className="lg:col-span-5 space-y-3">
-            <div className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-teal-600" />
-                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                    Mes notifications ({notifications.filter((n) => !n.read).length} non lues)
-                  </h2>
-                </div>
-
-                {onMarkAllNotificationsRead &&
-                  notifications.some((n) => !n.read) && (
-                    <button
-                      type="button"
-                      onClick={() => void onMarkAllNotificationsRead()}
-                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 underline"
-                    >
-                      Tout marquer lu
-                    </button>
-                  )}
-              </div>
-
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setNotifFilter('all')}
-                  className={`min-h-[44px] px-3 py-1 rounded-lg font-semibold ${
-                    notifFilter === 'all'
-                      ? 'bg-[#0B192C] text-white dark:bg-teal-500 dark:text-slate-950'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Toutes ({notifications.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNotifFilter('unread')}
-                  className={`min-h-[44px] px-3 py-1 rounded-lg font-semibold ${
-                    notifFilter === 'unread'
-                      ? 'bg-[#0B192C] text-white dark:bg-teal-500 dark:text-slate-950'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Non lues ({notifications.filter((n) => !n.read).length})
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Canal actif : Notifications applicatives temps réel · Canaux externes (e-mail, SMS, WhatsApp) : architecture prête, connecteurs tiers non activés.
-              </p>
-
-              {notifications.filter((n) => (notifFilter === 'unread' ? !n.read : true))
-                .length === 0 ? (
-                <p className="text-xs text-slate-500 py-2">
-                  Aucune notification dans cette vue.
-                </p>
-              ) : (
-                <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-                  {notifications
-                    .filter((n) => (notifFilter === 'unread' ? !n.read : true))
-                    .slice(0, 20)
-                    .map((n) => (
-                      <div
-                        key={n.id}
-                        className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
-                          n.read
-                            ? 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500'
-                            : 'bg-amber-50/70 dark:bg-slate-950 border-amber-300 dark:border-amber-700 text-slate-900 dark:text-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <strong className="font-semibold">{n.title}</strong>
-                          {!n.read && (
-                            <button
-                              type="button"
-                              onClick={() => void onMarkNotificationRead(n.id)}
-                              className="text-xs font-semibold text-[#0B192C] dark:text-amber-400 underline shrink-0"
-                            >
-                              Marquer lu
-                            </button>
-                          )}
-                        </div>
-                        <p className="leading-relaxed">{n.body}</p>
-                      </div>
-                    ))}
-                </div>
-              )}
-            </div>
-          </section>
+      {activeFolder && subTab === 'reservations' && !isCompletedLocked && (
+        <div className="space-y-4">
+          <JourneyReservationsPanel
+            activeFolderExists={Boolean(activeFolder)}
+          folderReservations={folderReservations}
+          dossierGlobalConfirmation={dossierGlobalConfirmation}
+          catalogue={catalogue}
+          providerOffers={providerOffers}
+          countrySetting={countrySetting}
+          activeTransportProvider={activeTransportProvider}
+          identityByReservation={identityByReservation}
+          notifications={notifications}
+          userSavedPrefs={userSavedPrefs}
+          serverChannelDiag={serverChannelDiag}
+          recentChannelDispatches={recentChannelDispatches}
+          loadingChannelDispatches={loadingChannelDispatches}
+          loadingReceiptId={loadingReceiptId}
+          travelerReviews={travelerReviews}
+          gatewayStatus={gatewayStatus}
+          onStartOnlineReservationCheckout={handleStartOnlineReservationCheckout}
+          onlineCheckoutBusyId={onlineCheckoutBusyId}
+          onRefreshChannelDispatches={loadMyChannelDispatches}
+          onToggleNotificationChannel={onToggleNotificationChannel}
+          onMarkNotificationRead={onMarkNotificationRead}
+          onMarkAllNotificationsRead={onMarkAllNotificationsRead}
+          onClientValidateReservation={onClientValidateReservation}
+          onClientInitiatePayment={onClientInitiatePayment}
+          onClientCancelReservation={onClientCancelReservation}
+          onRequestAlternativeItem={onRequestAlternativeItem}
+          onClientUpdateReservationOffers={onClientUpdateReservationOffers}
+          onSubmitTravelerReview={onSubmitTravelerReview}
+          onSendProviderThankYou={onSendProviderThankYou}
+          onOpenElectronicReceipt={handleOpenElectronicReceipt}
+          onOpenIdentityModal={(res) => setIdentityModalRes(res)}
+          onOpenNewFolderForm={() => {
+            setShowNewFolderForm(true);
+            setTimeout(() => {
+              document
+                .getElementById('create-new-folder-form')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 50);
+          }}
+          onAbandonFolder={() => {
+            if (activeFolder) {
+              void onUpdateFolderStatus(activeFolder.id, 'cancelled_by_client');
+            }
+          }}
+          onFetchSmartAlternatives={handleFetchSmartAlternatives}
+          altDrawerRes={altDrawerRes}
+          setAltDrawerRes={setAltDrawerRes}
+          broadenAltSearch={broadenAltSearch}
+          loadingAlts={loadingAlts}
+          serverAlternatives={serverAlternatives}
+          altEmptyReason={altEmptyReason}
+          recalcPreview={recalcPreview}
+          setRecalcPreview={(val) => setRecalcPreview(val)}
+          onPreviewRecalculation={handlePreviewRecalculation}
+          onApplyRecalculationAlternative={async () => {
+            if (!recalcPreview) return;
+            if (activeFolder) {
+              await authorizedFetch(
+                `/api/amaro/folders/${encodeURIComponent(activeFolder.id)}/recalculate`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    confirmApply: true,
+                    replacedServiceId: recalcPreview.forReservation.serviceId,
+                    replacementServiceId: recalcPreview.candidate.id,
+                    scheduledDate: recalcPreview.forReservation.scheduledDate,
+                    scheduledTime: recalcPreview.forReservation.scheduledTime,
+                    participants: recalcPreview.forReservation.participants,
+                  }),
+                }
+              ).catch(() => {});
+            }
+            await onRequestAlternativeItem(
+              recalcPreview.candidate,
+              recalcPreview.forReservation.scheduledDate,
+              recalcPreview.forReservation.scheduledTime,
+              recalcPreview.forReservation.participants
+            );
+            setAltDrawerRes(null);
+            setRecalcPreview(null);
+          }}
+          formatMoney={formatMoney}
+          isPriceOnRequestSnapshot={isPriceOnRequestSnapshot}
+          onNotify={onNotify}
+        />
         </div>
       )}
 
@@ -4797,7 +4667,45 @@ export function JourneyHubView({
                 className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] dark:bg-teal-500 dark:text-slate-950 rounded-xl"
               >
                 <Printer className="w-4 h-4" />
-                <span>Imprimer / Enregistrer en PDF</span>
+                <span>Imprimer / PDF</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {budgetOverrunModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 rounded-2xl p-6 space-y-4">
+            <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-300">
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-bold">
+                  Plafond budgétaire dépassé
+                </h3>
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {budgetOverrunModal.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBudgetOverrunModal(null)}
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetRes = budgetOverrunModal.res;
+                  setBudgetOverrunModal(null);
+                  void handleStartOnlineReservationCheckout(targetRes, true);
+                }}
+                className="min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
+              >
+                Confirmer le dépassement et payer
               </button>
             </div>
           </div>

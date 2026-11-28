@@ -19,7 +19,8 @@ import {
   Coins,
 } from 'lucide-react';
 import type { CatalogueItem, CountryDefinition, LocaleCode } from '../../types/amaro';
-import { EDITORIAL_IMAGES } from '../../data/amaroRegistry';
+import { EDITORIAL_IMAGES } from '../../data/editorialMedia';
+import { CI_CITY_EDITORIAL_MEDIA } from '../../data/coteDivoireEditorialMedia';
 
 interface CountryExploreSectionProps {
   country: CountryDefinition;
@@ -53,11 +54,13 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
   return (
     <div className="space-y-8 pb-12">
       {/* Hero Header */}
-      <section className="bg-[#0B192C] text-white border-b border-slate-800">
+      <section className="bg-gradient-to-br from-[#071826] via-[#0B2235] to-[#0B2D29] text-white border-b border-emerald-950/60">
         <div className="max-w-7xl mx-auto px-4 md:px-8 py-10 md:py-14 space-y-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30 text-xs font-semibold">
-            <Globe2 className="w-3.5 h-3.5" />
-            <span>Guide Officiel &amp; Répertoire National · {country.code}</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-300">
+            <Globe2 className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>Guide Officiel &amp; Répertoire National</span>
+            <span aria-hidden="true" className="text-slate-500">·</span>
+            <span className="font-mono text-amber-300">{country.code}</span>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
@@ -179,22 +182,27 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {country.cities.map((city) => {
               const cityItemCount = countryItems.filter((i) => i.cityId === city.id).length;
-              const imgMeta =
+              const bjMeta =
                 country.code === 'BJ' && city.imageKey
                   ? EDITORIAL_IMAGES[city.imageKey]
                   : null;
+              const ciMeta =
+                country.code === 'CI' ? CI_CITY_EDITORIAL_MEDIA[city.id] : null;
+              const imgSrc = bjMeta?.src || ciMeta?.src || '';
+              const imgAlt = bjMeta?.alt || ciMeta?.alt || city.name;
               return (
                 <div
                   key={city.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden hover:shadow-md transition-shadow flex flex-col justify-between"
+                  className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-2xl overflow-hidden hover:shadow-md transition-shadow flex flex-col justify-between"
                 >
-                  <div className="h-40 relative bg-gradient-to-br from-[#0B192C] via-slate-900 to-slate-800 overflow-hidden">
-                    {imgMeta ? (
+                  <div className="h-44 relative bg-gradient-to-br from-[#071826] via-slate-900 to-[#0B2D29] overflow-hidden group">
+                    {imgSrc ? (
                       <img
-                        src={imgMeta.src}
-                        alt={city.name}
+                        src={imgSrc}
+                        alt={imgAlt}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        loading="lazy"
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       />
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center text-slate-300 p-4 text-center">
@@ -204,16 +212,18 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
                         </span>
                       </div>
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                    <div className="absolute bottom-3 left-3 text-white">
-                      <span className="text-xs font-medium text-amber-300 block">{city.region}</span>
-                      <h3 className="font-display text-lg font-bold">{city.name}</h3>
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+                    <div className="absolute bottom-3 inset-x-3 text-white flex items-end justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-medium text-amber-300 block">{city.region}</span>
+                        <h3 className="font-display text-lg font-bold">{city.name}</h3>
+                      </div>
+                      {cityItemCount > 0 && (
+                        <span className="text-xs font-semibold text-teal-200 tabular-nums shrink-0">
+                          {cityItemCount} prestation{cityItemCount > 1 ? 's' : ''}
+                        </span>
+                      )}
                     </div>
-                    {cityItemCount > 0 && (
-                      <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-slate-950/70 text-white text-xs font-bold border border-white/20">
-                        {cityItemCount} prestation{cityItemCount > 1 ? 's' : ''}
-                      </span>
-                    )}
                   </div>
 
                   <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
