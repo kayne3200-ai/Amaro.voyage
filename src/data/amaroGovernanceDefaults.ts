@@ -377,6 +377,26 @@ export function resolveGovernanceSettings(raw?: Partial<SystemSettingDoc> | null
     exchangeRateSource:
       raw?.exchangeRateSource?.trim() || 'Parité fixe BCEAO (EUR) · Taux indicatif USD',
     exchangeRateUpdatedAt: raw?.exchangeRateUpdatedAt?.trim() || '2026-11-02',
+    minBookingAdvanceDays:
+      typeof raw?.minBookingAdvanceDays === 'number' && raw.minBookingAdvanceDays >= 0
+        ? Math.min(90, Math.round(raw.minBookingAdvanceDays))
+        : 1,
+    maxStayNights:
+      typeof raw?.maxStayNights === 'number' && raw.maxStayNights >= 1
+        ? Math.min(180, Math.round(raw.maxStayNights))
+        : 60,
+    maxTravelersPerFolder:
+      typeof raw?.maxTravelersPerFolder === 'number' && raw.maxTravelersPerFolder >= 1
+        ? Math.min(100, Math.round(raw.maxTravelersPerFolder))
+        : 30,
+    ciBudgetMinPerTravelerDayXof:
+      typeof raw?.ciBudgetMinPerTravelerDayXof === 'number' && raw.ciBudgetMinPerTravelerDayXof >= 1_000
+        ? Math.round(raw.ciBudgetMinPerTravelerDayXof)
+        : 15_000,
+    ciBudgetMaxPerTravelerDayXof:
+      typeof raw?.ciBudgetMaxPerTravelerDayXof === 'number' && raw.ciBudgetMaxPerTravelerDayXof >= 50_000
+        ? Math.round(raw.ciBudgetMaxPerTravelerDayXof)
+        : 1_500_000,
   };
 }
 

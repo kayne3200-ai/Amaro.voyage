@@ -30,10 +30,13 @@ import type {
 } from '../../types/amaro';
 import { cleanClientSettingValue } from '../../data/amaroGovernanceDefaults';
 import {
+  CLIENT_TAXES_AND_FEES_LABEL,
   OFFER_PRICE_STATE_LABELS,
   parseSelectedOffersJson,
   resolveServiceOffers,
 } from '../../lib/offerEngine';
+import { compressReceiptImageToDataUrl } from '../../lib/imageUploadHelper';
+import { toSafeExternalUrl } from '../../lib/formValidation';
 import { IDENTITY_STATUS_META } from './IdentityVerificationModal';
 import { NumericField } from './NumericField';
 
@@ -69,6 +72,8 @@ interface JourneyReservationsPanelProps {
   loadingChannelDispatches: boolean;
   loadingReceiptId: string | null;
   travelerReviews: TravelerReviewDoc[];
+  activeFolderStatus?: string;
+  activeFolderEndDate?: string;
   gatewayStatus?: OnlinePaymentGatewayClientStatus | null;
   onStartOnlineReservationCheckout?: (res: ReservationDoc) => Promise<void>;
   onlineCheckoutBusyId?: string | null;
@@ -79,7 +84,13 @@ interface JourneyReservationsPanelProps {
   onClientValidateReservation: (reservation: ReservationDoc) => Promise<void>;
   onClientInitiatePayment: (
     reservation: ReservationDoc,
-    paymentDetails?: { paymentMethod?: string; transactionRef?: string }
+    paymentDetails?: {
+      paymentMethod?: string;
+      transactionRef?: string;
+      payerPhone?: string;
+      paidAmountXof?: number;
+      proofImageDataUrl?: string;
+    }
   ) => Promise<void>;
   onClientCancelReservation: (reservation: ReservationDoc) => Promise<void>;
   onRequestAlternativeItem: (
@@ -87,7 +98,7 @@ interface JourneyReservationsPanelProps {
     date: string,
     startTime: string,
     participants: number
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   onClientUpdateReservationOffers?: (
     reservationId: string,
     payload: {
@@ -134,6 +145,10 @@ interface JourneyReservationsPanelProps {
   onApplyRecalculationAlternative: () => Promise<void>;
   formatMoney: (amount: number, cur: CurrencyCode | string) => string;
   isPriceOnRequestSnapshot: (pricingSnapshot: string | undefined) => boolean;
+  onRequestInterpreterChange?: (
+    reservation: ReservationDoc,
+    reason: string
+  ) => Promise<{ ok: boolean; whatsappUrl?: string | null; message?: string }>;
   onNotify?: (msg: string) => void;
 }
 
@@ -173,6 +188,8 @@ export function JourneyReservationsPanel({
   loadingChannelDispatches,
   loadingReceiptId,
   travelerReviews,
+  activeFolderStatus,
+  activeFolderEndDate,
   gatewayStatus = null,
   onStartOnlineReservationCheckout,
   onlineCheckoutBusyId = null,
@@ -204,11 +221,15 @@ export function JourneyReservationsPanel({
   onApplyRecalculationAlternative,
   formatMoney,
   isPriceOnRequestSnapshot,
+  onRequestInterpreterChange,
   onNotify,
 }: JourneyReservationsPanelProps) {
   const [busyReservationId, setBusyReservationId] = useState<string | null>(null);
   const [resPayMethodByRes, setResPayMethodByRes] = useState<Record<string, string>>({});
   const [resTxRefByRes, setResTxRefByRes] = useState<Record<string, string>>({});
+  const [resPhoneByRes, setResPhoneByRes] = useState<Record<string, string>>({});
+  const [resAmountByRes, setResAmountByRes] = useState<Record<string, number>>({});
+  const [resProofImgByRes, setResProofImgByRes] = useState<Record<string, string>>({});
   const [manualFallbackOpenByRes, setManualFallbackOpenByRes] = useState<Record<string, boolean>>({});
   const [editingOffersResId, setEditingOffersResId] = useState<string | null>(null);
   const [editOfferQuantities, setEditOfferQuantities] = useState<Record<string, number>>({});
@@ -221,6 +242,12 @@ export function JourneyReservationsPanel({
   const [notifFilter, setNotifFilter] = useState<'all' | 'unread'>('all');
   const [togglingChannel, setTogglingChannel] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'action_needed' | 'confirmed'>('all');
+  const [interpreterChangeResId, setInterpreterChangeResId] = useState<string | null>(null);
+  const [interpreterChangeReasonByRes, setInterpreterChangeReasonByRes] = useState<Record<string, string>>({});
+  const [interpreterChangeBusyId, setInterpreterChangeBusyId] = useState<string | null>(null);
+  const [interpreterChangeFeedbackByRes, setInterpreterChangeFeedbackByRes] = useState<
+    Record<string, { ok: boolean; message: string; whatsappUrl?: string | null }>
+  >({});
 
   if (!activeFolderExists) return null;
 
@@ -530,9 +557,17 @@ export function JourneyReservationsPanel({
                       .slice(0, 3)
                   : [];
 
-              const dueNow =
-                res.payNowAmount !== undefined ? res.payNowAmount : res.totalAmount;
+              const isPayOnSiteCategory =
+                res.category === 'restaurant' ||
+                res.category === 'site' ||
+                res.category === 'translation';
+              const dueNow = isPayOnSiteCategory
+                ? 0
+                : res.payNowAmount !== undefined
+                ? res.payNowAmount
+                : res.providerPrice || res.totalAmount;
               const canPayReservation =
+                !isPayOnSiteCategory &&
                 (res.status === 'accepted' || res.status === 'awaiting_payment') &&
                 res.paymentStatus === 'unpaid' &&
                 dueNow > 0;
@@ -715,17 +750,25 @@ export function JourneyReservationsPanel({
                       </strong>
                     </p>
                     <p className="font-mono tabular-nums pt-0.5">
-                      {onRequestPrice && res.totalAmount === 0 ? (
+                      {res.category === 'restaurant' ? (
                         <strong>
-                          Tarif indicatif — montant exact confirmé après retour du prestataire
+                          Réservé pour vous — Paiement sur place selon ce que vous consommez
+                        </strong>
+                      ) : res.category === 'site' || res.category === 'translation' ? (
+                        <strong>
+                          Réservé pour vous — À payer sur place :{' '}
+                          {res.providerPrice > 0
+                            ? formatMoney(res.providerPrice, res.currency)
+                            : 'selon tarif convenu avec le prestataire'}
+                        </strong>
+                      ) : (onRequestPrice || res.hasPriceToVerify) && dueNow === 0 ? (
+                        <strong>
+                          Tarif à confirmer — montant exact confirmé après retour du prestataire
                         </strong>
                       ) : (
                         <>
-                          Prestation : {formatMoney(res.providerPrice, res.currency)}
-                          {res.hasPriceToVerify ? ' (tarif indicatif)' : ''} · Frais de service Amaro :{' '}
-                          {formatMoney(res.amaroFee, res.currency)}
-                          {res.taxAmount > 0 ? ` · Taxes : ${formatMoney(res.taxAmount, res.currency)}` : ''}{' '}
-                          → Total : <strong>{formatMoney(res.totalAmount, res.currency)}</strong>
+                          À payer en ligne : <strong>{formatMoney(dueNow, res.currency)}</strong>
+                          {res.hasPriceToVerify ? ' (tarif indicatif)' : ''} · {CLIENT_TAXES_AND_FEES_LABEL}
                         </>
                       )}
                     </p>
@@ -956,7 +999,7 @@ export function JourneyReservationsPanel({
                             </div>
                           ) : (
                             <p className="text-slate-600 dark:text-slate-400">
-                              1. Envoyez le montant via Wave, Orange Money ou MTN au numéro indiqué, puis 2. notez le code reçu par SMS ci-dessous.
+                              1. Envoyez le montant via Wave, Orange Money ou MTN au numéro indiqué, puis 2. indiquez votre numéro, le montant payé et votre preuve de paiement (capture d’écran ou référence).
                             </p>
                           )}
 
@@ -979,10 +1022,10 @@ export function JourneyReservationsPanel({
 
                           {isManualOpen && (
                             <>
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                                 <div>
                                   <label className="block text-xs font-medium mb-1">
-                                    Votre moyen de paiement
+                                    Moyen de paiement
                                   </label>
                                   <select
                                     value={selectedMethod}
@@ -1011,7 +1054,68 @@ export function JourneyReservationsPanel({
 
                                 <div>
                                   <label className="block text-xs font-medium mb-1">
-                                    Code reçu par SMS *
+                                    Votre numéro *
+                                  </label>
+                                  <input
+                                    type="tel"
+                                    value={resPhoneByRes[res.id] || ''}
+                                    onChange={(e) =>
+                                      setResPhoneByRes((prev) => ({
+                                        ...prev,
+                                        [res.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="+225 07 01 02 03 04"
+                                    className="w-full min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-xs font-medium mb-1">
+                                    Montant payé (FCFA) *
+                                  </label>
+                                  <NumericField
+                                    min={dueNow}
+                                    step={500}
+                                    value={resAmountByRes[res.id] ?? dueNow}
+                                    onValueChange={(v) =>
+                                      setResAmountByRes((prev) => ({
+                                        ...prev,
+                                        [res.id]: v,
+                                      }))
+                                    }
+                                    className="w-full min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                                <div>
+                                  <label className="block text-[11px] font-medium mb-1">
+                                    Capture d’écran du paiement (option A)
+                                  </label>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={async (e) => {
+                                      const file = e.target.files?.[0];
+                                      if (!file) return;
+                                      try {
+                                        const dataUrl = await compressReceiptImageToDataUrl(file);
+                                        setResProofImgByRes((prev) => ({
+                                          ...prev,
+                                          [res.id]: dataUrl,
+                                        }));
+                                      } catch (err: any) {
+                                        onNotify?.(err?.message || 'Image invalide.');
+                                      }
+                                    }}
+                                    className="w-full text-xs file:mr-2 file:px-2.5 file:py-1.5 file:rounded-lg file:border-0 file:bg-teal-700 file:text-white file:font-semibold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium mb-1">
+                                    Ou référence de paiement (option B)
                                   </label>
                                   <input
                                     type="text"
@@ -1022,7 +1126,7 @@ export function JourneyReservationsPanel({
                                         [res.id]: e.target.value,
                                       }))
                                     }
-                                    placeholder="Ex : TXN-849201"
+                                    placeholder="Ex : WAVE-CI-849201"
                                     className="w-full min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
                                   />
                                 </div>
@@ -1030,21 +1134,30 @@ export function JourneyReservationsPanel({
 
                               <button
                                 type="button"
-                                disabled={busy || txRef.trim().length < 3}
+                                disabled={
+                                  busy ||
+                                  (txRef.trim().length < 3 && !resProofImgByRes[res.id])
+                                }
                                 onClick={async () => {
                                   setBusyReservationId(res.id);
                                   try {
+                                    const finalRef =
+                                      txRef.trim() ||
+                                      `WAVE-IMG-${Date.now().toString(36).toUpperCase()}`;
                                     await onClientInitiatePayment(res, {
                                       paymentMethod: selectedMethod,
-                                      transactionRef: txRef.trim(),
+                                      transactionRef: finalRef,
+                                      payerPhone: (resPhoneByRes[res.id] || '').trim() || undefined,
+                                      paidAmountXof: resAmountByRes[res.id] ?? dueNow,
+                                      proofImageDataUrl: resProofImgByRes[res.id] || undefined,
                                     });
                                   } finally {
                                     setBusyReservationId(null);
                                   }
                                 }}
-                                className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-xl"
+                                className="min-h-[44px] px-5 py-2 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 rounded-xl"
                               >
-                                Valider mon paiement
+                                Valider
                               </button>
                             </>
                           )}
@@ -1127,6 +1240,24 @@ export function JourneyReservationsPanel({
                         </button>
                       )}
 
+                    {onRequestInterpreterChange &&
+                      res.category === 'translation' &&
+                      !['cancelled', 'refunded', 'rejected'].includes(res.status) &&
+                      activeFolderStatus !== 'completed' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInterpreterChangeResId((cur) =>
+                              cur === res.id ? null : res.id
+                            )
+                          }
+                          className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Demander un changement d’interprète</span>
+                        </button>
+                      )}
+
                     <button
                       type="button"
                       onClick={() => void onFetchSmartAlternatives(res, false)}
@@ -1136,6 +1267,99 @@ export function JourneyReservationsPanel({
                       <span>Voir jusqu’à 3 alternatives</span>
                     </button>
                   </div>
+
+                  {interpreterChangeResId === res.id && onRequestInterpreterChange && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setInterpreterChangeBusyId(res.id);
+                        try {
+                          const resp = await onRequestInterpreterChange(
+                            res,
+                            (interpreterChangeReasonByRes[res.id] || '').trim() ||
+                              'Changement d’interprète demandé par le client.'
+                          );
+                          setInterpreterChangeFeedbackByRes((prev) => ({
+                            ...prev,
+                            [res.id]: {
+                              ok: resp.ok,
+                              message:
+                                resp.message ||
+                                (resp.ok
+                                  ? 'Demande de changement transmise à la conciergerie AMARO.'
+                                  : 'Impossible d’envoyer la demande.'),
+                              whatsappUrl: resp.whatsappUrl,
+                            },
+                          }));
+                          if (resp.ok) {
+                            setInterpreterChangeResId(null);
+                          }
+                        } finally {
+                          setInterpreterChangeBusyId(null);
+                        }
+                      }}
+                      className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs"
+                    >
+                      <label className="block font-semibold text-slate-800 dark:text-slate-200">
+                        Précisez votre souhait de changement d’interprète
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={interpreterChangeReasonByRes[res.id] || ''}
+                        onChange={(e) =>
+                          setInterpreterChangeReasonByRes((prev) => ({
+                            ...prev,
+                            [res.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Ex : besoin d’un profil disponible plus tôt ou spécialisé..."
+                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="submit"
+                          disabled={interpreterChangeBusyId === res.id}
+                          className="min-h-[44px] px-4 py-2 font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl disabled:opacity-50"
+                        >
+                          {interpreterChangeBusyId === res.id
+                            ? 'Envoi en cours...'
+                            : 'Envoyer la demande à AMARO'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInterpreterChangeResId(null)}
+                          className="min-h-[44px] px-3 py-2 text-slate-600 dark:text-slate-300"
+                        >
+                          Fermer
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {interpreterChangeFeedbackByRes[res.id] && (
+                    <div
+                      role="status"
+                      className={`p-3 rounded-xl text-xs space-y-1.5 border ${
+                        interpreterChangeFeedbackByRes[res.id].ok
+                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                          : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                      }`}
+                    >
+                      <p className="font-semibold">
+                        {interpreterChangeFeedbackByRes[res.id].message}
+                      </p>
+                      {toSafeExternalUrl(interpreterChangeFeedbackByRes[res.id].whatsappUrl) && (
+                        <a
+                          href={toSafeExternalUrl(interpreterChangeFeedbackByRes[res.id].whatsappUrl)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold"
+                        >
+                          Contacter AMARO sur WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  )}
 
                   {editingOffersResId === res.id &&
                     onClientUpdateReservationOffers &&
@@ -1280,14 +1504,58 @@ export function JourneyReservationsPanel({
                       );
                     })()}
 
-                  {(res.status === 'confirmed' || res.paymentStatus === 'succeeded') && (
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      {onSubmitTravelerReview &&
-                        !travelerReviews.some((rv) => rv.reservationId === res.id) && (
+                  {(res.status === 'confirmed' || res.paymentStatus === 'succeeded') && (() => {
+                    const todayIso = new Date().toISOString().slice(0, 10);
+                    const isStayCompleted =
+                      activeFolderStatus === 'completed' ||
+                      (Boolean(activeFolderEndDate) && activeFolderEndDate! < todayIso) ||
+                      res.scheduledDate < todayIso;
+                    const existingReview = travelerReviews.find((rv) => rv.reservationId === res.id);
+                    const canLeaveVerifiedReview =
+                      res.status === 'confirmed' && res.paymentStatus === 'succeeded' && isStayCompleted;
+
+                    return (
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        {existingReview ? (
+                          <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-slate-950 border border-emerald-200/70 dark:border-slate-800 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="font-bold flex items-center gap-1 text-emerald-900 dark:text-emerald-300">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                                Séjour vérifié · {existingReview.rating}/5
+                              </p>
+                              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                                {existingReview.moderationStatus === 'approved'
+                                  ? 'Publié'
+                                  : existingReview.moderationStatus === 'rejected'
+                                  ? 'Non retenu'
+                                  : 'En attente de modération'}
+                              </span>
+                            </div>
+                            <p className="text-slate-700 dark:text-slate-300">« {existingReview.comment} »</p>
+                            {existingReview.providerReply && (
+                              <div className="mt-2 pl-2.5 border-l-2 border-amber-500 text-slate-700 dark:text-slate-300">
+                                <p className="font-semibold text-amber-800 dark:text-amber-300">
+                                  Réponse {existingReview.providerReplyAuthorName || 'du prestataire'} :
+                                </p>
+                                <p>{existingReview.providerReply}</p>
+                              </div>
+                            )}
+                          </div>
+                        ) : !canLeaveVerifiedReview ? (
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+                            <p className="font-bold flex items-center gap-1 text-slate-800 dark:text-slate-200">
+                              <Lock className="w-3.5 h-3.5 text-slate-500" />
+                              Avis « Séjour vérifié » après le séjour
+                            </p>
+                            <p className="text-slate-600 dark:text-slate-400">
+                              Vous pourrez déposer votre avis vérifié dès que votre séjour confirmé et payé sera terminé (après le {activeFolderEndDate || res.scheduledDate}).
+                            </p>
+                          </div>
+                        ) : onSubmitTravelerReview ? (
                           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 space-y-2">
                             <p className="font-bold flex items-center gap-1">
                               <Star className="w-3.5 h-3.5 text-amber-500" />
-                              Avis voyageur vérifié (après séjour)
+                              Avis voyageur (Séjour vérifié)
                             </p>
                             <div className="flex gap-2">
                               <select
@@ -1336,7 +1604,7 @@ export function JourneyReservationsPanel({
                               Soumettre mon avis vérifié
                             </button>
                           </div>
-                        )}
+                        ) : null}
 
                       {onSendProviderThankYou && res.providerOwnerId !== 'manual_concierge' && (
                         <div className="p-3 rounded-xl bg-amber-50/50 dark:bg-slate-950 space-y-2">
@@ -1374,7 +1642,8 @@ export function JourneyReservationsPanel({
                         </div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
                 </article>
               );
             })}

@@ -269,6 +269,8 @@ export interface JourneyFolderDoc {
   startDate: string;
   endDate: string;
   travelersCount: number;
+  adultsCount?: number;
+  childrenCount?: number;
   totalBudget: number;
   dailyBudget: number;
   currency: CurrencyCode;
@@ -277,6 +279,9 @@ export interface JourneyFolderDoc {
   dossierFeeStatus?: DossierFeeStatus;
   dossierFeeAmountXof?: number;
   dossierTxRef?: string;
+  feePaymentMethod?: string;
+  dossierPaidAmountXof?: number;
+  dossierProofImageDataUrl?: string;
   dossierPayerName?: string;
   dossierPayerPhone?: string;
   dossierDeclaredAt?: string;
@@ -305,6 +310,9 @@ export interface JourneyFolderDoc {
   dossierFeeReminderSentAt?: string;
   preArrivalReminderSentAt?: string;
   postDepartureReviewSentAt?: string;
+  recapConfirmedAt?: string;
+  recapConfirmedBy?: string;
+  enforceRecapGate?: boolean;
 }
 
 export interface JourneyItemDoc {
@@ -408,6 +416,9 @@ export interface ReservationDoc {
   refundStatus?: 'none' | 'automatic_refund_initiated' | 'refunded';
   clientTxRef?: string;
   paymentMethodDeclared?: string;
+  clientPayerPhone?: string;
+  clientPaidAmountXof?: number;
+  clientProofImageDataUrl?: string;
   onlinePaymentProvider?: string;
   onlineCheckoutId?: string;
   onlinePaymentRef?: string;
@@ -578,6 +589,11 @@ export interface SystemSettingDoc {
   providerResponseHours?: number; // default 24h
   balancePaymentHours?: number; // default 48h
   minAdvanceHours?: number; // default 72h (< 72h => demande urgente)
+  minBookingAdvanceDays?: number; // default 1 jour (configurable hard block >= today + N)
+  maxStayNights?: number; // default 60 nuits
+  maxTravelersPerFolder?: number; // default 30 voyageurs
+  ciBudgetMinPerTravelerDayXof?: number; // default 15 000 FCFA / voyageur / jour
+  ciBudgetMaxPerTravelerDayXof?: number; // default 1 500 000 FCFA / voyageur / jour
   dossierFeeDeadlineHours?: number; // default 48h (expiration frais de dossier)
   maxPendingPaymentFolders?: number; // default 1
   abandonmentRiskThreshold?: number; // default 3
@@ -1065,8 +1081,98 @@ export interface TravelerReviewDoc {
   rating: number;
   comment: string;
   moderationStatus: 'pending' | 'approved' | 'rejected';
+  verifiedStay?: boolean;
+  providerOwnerId?: string;
+  providerReply?: string;
+  providerReplyAtIso?: string;
+  providerReplyAuthorName?: string;
+  isDemoData?: boolean;
   createdAtIso: string;
 }
+
+export type DiscoveryRubric =
+  | 'une_ville_3_idees'
+  | 'le_saviez_vous'
+  | 'astuce_pratique'
+  | 'parc_et_nature'
+  | 'a_table';
+
+export type DiscoveryPostStatus = 'draft' | 'scheduled' | 'published' | 'hidden';
+
+export type DiscoveryReactionType = 'like' | 'heart';
+
+export interface DiscoveryPostDoc {
+  id: string;
+  authorId: string;
+  signature: 'AMARO.VOYAGE';
+  countryCode: 'CI';
+  cityId: string;
+  category: ServiceCategory;
+  rubric: DiscoveryRubric;
+  title: string;
+  body: string;
+  photoUrl: string;
+  photoSource: string;
+  photoVerified: boolean;
+  linkedServiceId: string;
+  linkedServiceTitle: string;
+  status: DiscoveryPostStatus;
+  scheduledForIso?: string;
+  publishedAtIso?: string;
+  viewsCount: number;
+  serviceClicksCount: number;
+  likesCount: number;
+  heartsCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  reportsCount: number;
+  isDemoData: boolean;
+  createdAtIso: string;
+  updatedAtIso: string;
+  // Optional viewer-scoped flags computed server-side
+  viewerReaction?: DiscoveryReactionType | null;
+  viewerShared?: boolean;
+}
+
+export interface DiscoveryCommentDoc {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+  moderationStatus: 'approved' | 'hidden' | 'rejected';
+  reportsCount: number;
+  isDemoData: boolean;
+  createdAtIso: string;
+  updatedAtIso?: string;
+}
+
+export interface DiscoveryReportDoc {
+  id: string;
+  postId: string;
+  targetType: 'post' | 'comment';
+  commentId?: string;
+  reporterId: string;
+  reporterName: string;
+  reason: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  createdAtIso: string;
+}
+
+export interface DiscoveryStatsSummary {
+  totalPublished: number;
+  totalDrafts: number;
+  totalScheduled: number;
+  totalHidden: number;
+  totalViews: number;
+  totalLikes: number;
+  totalHearts: number;
+  totalComments: number;
+  totalShares: number;
+  totalServiceClicks: number;
+  openReports: number;
+}
+
 
 export interface ProviderThankYouDoc {
   id: string;
@@ -1284,6 +1390,14 @@ export interface CensusListingDoc {
 
 export const PENDING_ASSISTANT_DRAFT_KEY = 'amaro_pending_assistant_draft_v1';
 
+export function getScopedPendingAssistantDraftKey(uid?: string | null): string {
+  return `amaro_pending_assistant_draft_v2_${uid || 'guest'}`;
+}
+
+export function getScopedPendingAssistantPackKey(uid?: string | null): string {
+  return `amaro_pending_assistant_pack_v2_${uid || 'guest'}`;
+}
+
 export interface CommunityPostDoc {
   id: string;
   authorId: string;
@@ -1339,4 +1453,28 @@ export interface ExplorerLastAdditionFeedback {
   addedAtNonce: number;
 }
 
+export interface AdminRegisteredUserSummary {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  accountType: 'traveler' | 'provider' | string;
+  phoneVerified?: boolean;
+  preferredCurrency?: string;
+  preferredLocale?: string;
+  createdAtIso: string;
+  foldersCount?: number;
+  reservationsCount?: number;
+}
+
+export interface AdminActivityItem {
+  id: string;
+  actorType: 'client' | 'provider' | 'admin' | 'system';
+  actorLabel: string;
+  actorEmail?: string;
+  action: string;
+  targetId?: string;
+  summary: string;
+  createdAtIso: string;
+}
 

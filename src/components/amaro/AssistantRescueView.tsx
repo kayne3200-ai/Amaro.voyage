@@ -30,6 +30,16 @@ import {
 } from '../../types/amaro';
 export { PENDING_ASSISTANT_DRAFT_KEY };
 export const PENDING_ASSISTANT_PACK_KEY = 'amaro_pending_assistant_pack_v1';
+export function getScopedPendingAssistantDraftKey(uid?: string | null): string {
+  return uid
+    ? `${PENDING_ASSISTANT_DRAFT_KEY}_${uid}`
+    : `${PENDING_ASSISTANT_DRAFT_KEY}_guest`;
+}
+export function getScopedPendingAssistantPackKey(uid?: string | null): string {
+  return uid
+    ? `${PENDING_ASSISTANT_PACK_KEY}_${uid}`
+    : `${PENDING_ASSISTANT_PACK_KEY}_guest`;
+}
 import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import {
   cleanClientSettingValue,
@@ -37,11 +47,23 @@ import {
   OWNER_PLACEHOLDER,
 } from '../../data/amaroGovernanceDefaults';
 import { authorizedFetch } from '../../lib/apiClient';
+import {
+  addDaysIso,
+  computeAutoDailyBudget,
+  DEFAULT_CI_VALIDATION_POLICY,
+  getDefaultStayDates,
+  getTodayIso,
+  sanitizePlainText,
+  validateBudgetCoherence,
+  validateStayDates,
+  validateTravelersBreakdown,
+} from '../../lib/formValidation';
 import { NumericField } from './NumericField';
 
 interface AssistantRescueViewProps {
   mode: 'assistant' | 'rescue';
   locale: LocaleCode;
+  authUserUid?: string | null;
   activeFolder: JourneyFolderDoc | null;
   folderItems: JourneyItemDoc[];
   sessionDraft?: AssistantDraftItinerary | null;
@@ -55,6 +77,11 @@ interface AssistantRescueViewProps {
   onRequireSignIn?: () => void;
   onApplyAssistantDraft?: (draft: AssistantDraftItinerary) => Promise<void>;
   selectedCountryCode?: string;
+  minBookingAdvanceDays?: number;
+  maxStayNights?: number;
+  maxTravelersPerFolder?: number;
+  ciBudgetMinPerTravelerDayXof?: number;
+  ciBudgetMaxPerTravelerDayXof?: number;
   onPackBooked?: (result: {
     folderId: string;
     reservationsCount: number;
@@ -98,6 +125,7 @@ function makeInitialWelcome(
 export function AssistantRescueView({
   mode,
   locale,
+  authUserUid = null,
   activeFolder,
   folderItems,
   sessionDraft,
@@ -111,6 +139,11 @@ export function AssistantRescueView({
   onRequireSignIn,
   onApplyAssistantDraft,
   selectedCountryCode = 'CI',
+  minBookingAdvanceDays = DEFAULT_CI_VALIDATION_POLICY.minAdvanceDays,
+  maxStayNights = DEFAULT_CI_VALIDATION_POLICY.maxStayNights,
+  maxTravelersPerFolder = DEFAULT_CI_VALIDATION_POLICY.maxTravelers,
+  ciBudgetMinPerTravelerDayXof = DEFAULT_CI_VALIDATION_POLICY.minPerTravelerDayXof,
+  ciBudgetMaxPerTravelerDayXof = DEFAULT_CI_VALIDATION_POLICY.maxPerTravelerDayXof,
   onPackBooked,
 }: AssistantRescueViewProps) {
   const countriesRegistry = useCountriesRegistry(selectedCountryCode);
@@ -122,10 +155,17 @@ export function AssistantRescueView({
     );
   }, [countriesRegistry, selectedCountryCode]);
 
-  const chatStorageKey = `${SESSION_CHAT_KEY_PREFIX}_${activeCountry.code}`;
+  const chatStorageKey = `${SESSION_CHAT_KEY_PREFIX}_${authUserUid || 'guest'}_${activeCountry.code}`;
+  const scopedDraftKey = getScopedPendingAssistantDraftKey(authUserUid);
+  const scopedPackKey = getScopedPendingAssistantPackKey(authUserUid);
+  const minAllowedArrivalIso = addDaysIso(
+    getTodayIso(),
+    Math.max(0, minBookingAdvanceDays)
+  );
 
   const [shareFolderWithAi, setShareFolderWithAi] = useState<boolean>(true);
   const [inputPrompt, setInputPrompt] = useState<string>('');
+  const [chatInputError, setChatInputError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState<boolean>(false);
   const [isApplyingDraft, setIsApplyingDraft] = useState<boolean>(false);
   const [activeDraftState, setActiveDraftState] = useState<AssistantDraftItinerary | null>(
@@ -141,14 +181,20 @@ export function AssistantRescueView({
   );
   const [packDaysCount, setPackDaysCount] = useState<number>(4);
   const [packTravelersCount, setPackTravelersCount] = useState<number>(2);
-  const [packStartDate, setPackStartDate] = useState<string>(() =>
-    new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10)
+  const [packStartDate, setPackStartDate] = useState<string>(
+    () => getDefaultStayDates(minBookingAdvanceDays, 4).arrivalDate
   );
   const [packArrivalCityId, setPackArrivalCityId] = useState<string>(
     () => activeCountry.cities[0]?.id || 'abidjan'
   );
   const [packsLoading, setPacksLoading] = useState<boolean>(false);
   const [packsError, setPacksError] = useState<string | null>(null);
+  const [packFieldErrors, setPackFieldErrors] = useState<{
+    budget?: string;
+    daysCount?: string;
+    travelersCount?: string;
+    startDate?: string;
+  }>({});
   const [packsResult, setPacksResult] = useState<AssistantBudgetPacksResponse | null>(null);
   const [bookingPackTier, setBookingPackTier] = useState<string | null>(null);
 
@@ -175,6 +221,7 @@ export function AssistantRescueView({
   );
   const [incidentCategory, setIncidentCategory] = useState<ServiceCategory>('accommodation');
   const [incidentNotes, setIncidentNotes] = useState<string>('');
+  const [incidentNotesError, setIncidentNotesError] = useState<string | null>(null);
   const [incidentLoading, setIncidentLoading] = useState<boolean>(false);
   const [incidentResult, setIncidentResult] = useState<{
     guidance: string;
@@ -191,6 +238,10 @@ export function AssistantRescueView({
   } | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [mode]);
 
   useEffect(() => {
     if (sessionDraft) {
@@ -210,13 +261,79 @@ export function AssistantRescueView({
     setPacksResult(null);
   }, [activeCountry.code, activeCountry.cities, incidentCity, packArrivalCityId]);
 
+  useEffect(() => {
+    setPacksResult(null);
+    setPacksError(null);
+    setPackFieldErrors({});
+    if (!sessionDraft) {
+      setActiveDraftState(null);
+    }
+  }, [authUserUid, sessionDraft]);
+
   const handleGenerateThreePacks = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericBudget = Number(packBudgetInput);
-    if (!Number.isFinite(numericBudget) || numericBudget <= 0) {
-      setPacksError('Indiquez un budget valide supérieur à 0.');
+    const nextFieldErrors: {
+      budget?: string;
+      daysCount?: string;
+      travelersCount?: string;
+      startDate?: string;
+    } = {};
+
+    const cleanDays = Math.trunc(Number(packDaysCount));
+    if (!Number.isInteger(Number(packDaysCount)) || cleanDays < 2 || cleanDays > Math.min(30, maxStayNights + 1)) {
+      nextFieldErrors.daysCount = `Indiquez entre 2 et ${Math.min(30, maxStayNights + 1)} jours (ex. : 5).`;
+    }
+
+    const travCheck = validateTravelersBreakdown({
+      travelersCount: packTravelersCount,
+      adultsCount: packTravelersCount,
+      childrenCount: 0,
+      maxTravelers: maxTravelersPerFolder,
+    });
+    if (!travCheck.valid) {
+      nextFieldErrors.travelersCount =
+        travCheck.errors.travelersCount || 'Nombre de voyageurs invalide (ex. : 2).';
+    }
+
+    const endIsoForPack = addDaysIso(
+      packStartDate,
+      Math.max(1, (Number.isInteger(cleanDays) && cleanDays >= 2 ? cleanDays : 4) - 1)
+    );
+    const dateCheck = validateStayDates({
+      arrivalDate: packStartDate,
+      departureDate: endIsoForPack,
+      minAdvanceDays: minBookingAdvanceDays,
+      maxStayNights: Math.min(30, maxStayNights),
+    });
+    if (!dateCheck.valid) {
+      nextFieldErrors.startDate =
+        dateCheck.errors.arrivalDate ||
+        dateCheck.errors.departureDate ||
+        `Choisissez une arrivée à partir du ${minAllowedArrivalIso}.`;
+    }
+
+    const budgetCheck = validateBudgetCoherence({
+      totalBudget: numericBudget,
+      daysCount: Number.isInteger(cleanDays) && cleanDays >= 2 ? cleanDays : 4,
+      travelersCount: Math.max(1, Math.trunc(Number(packTravelersCount) || 1)),
+      currency: packCurrency,
+      minPerTravelerDayXof: ciBudgetMinPerTravelerDayXof,
+      maxPerTravelerDayXof: ciBudgetMaxPerTravelerDayXof,
+    });
+    if (!budgetCheck.valid) {
+      nextFieldErrors.budget =
+        budgetCheck.errors.totalBudget ||
+        'Budget incohérent pour la durée et le nombre de voyageurs (ex. : 450 000 FCFA).';
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setPackFieldErrors(nextFieldErrors);
+      setPacksError('Merci de corriger les champs signalés avant de calculer les propositions.');
       return;
     }
+
+    setPackFieldErrors({});
     setPacksError(null);
     setPacksLoading(true);
     try {
@@ -225,10 +342,10 @@ export function AssistantRescueView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           countryCode: activeCountry.code,
-          budgetInput: numericBudget,
+          budgetInput: Math.round(numericBudget),
           currency: packCurrency,
-          daysCount: packDaysCount,
-          travelersCount: packTravelersCount,
+          daysCount: cleanDays,
+          travelersCount: Math.trunc(Number(packTravelersCount)),
           startDateIso: packStartDate,
           arrivalCityId: packArrivalCityId,
         }),
@@ -250,17 +367,18 @@ export function AssistantRescueView({
     const payload = {
       countryCode: activeCountry.code,
       tier: pack.tier,
-      budgetInput: Number(packBudgetInput),
+      budgetInput: Math.round(Number(packBudgetInput)),
       currency: packCurrency,
-      daysCount: packDaysCount,
-      travelersCount: packTravelersCount,
+      daysCount: Math.trunc(Number(packDaysCount)),
+      travelersCount: Math.trunc(Number(packTravelersCount)),
       startDateIso: packStartDate,
       arrivalCityId: packArrivalCityId,
+      confirmCreateReservations: true,
     };
 
     if (!isSignedIn) {
       try {
-        sessionStorage.setItem(PENDING_ASSISTANT_PACK_KEY, JSON.stringify(payload));
+        sessionStorage.setItem(scopedPackKey, JSON.stringify(payload));
       } catch {
         // ignore storage error
       }
@@ -282,7 +400,7 @@ export function AssistantRescueView({
         return;
       }
       try {
-        sessionStorage.removeItem(PENDING_ASSISTANT_PACK_KEY);
+        sessionStorage.removeItem(scopedPackKey);
       } catch {
         // ignore
       }
@@ -370,7 +488,8 @@ export function AssistantRescueView({
     onUpdateSessionDraft?.(null);
     try {
       sessionStorage.removeItem(chatStorageKey);
-      sessionStorage.removeItem(PENDING_ASSISTANT_DRAFT_KEY);
+      sessionStorage.removeItem(scopedDraftKey);
+      sessionStorage.removeItem(scopedPackKey);
     } catch {
       // ignore
     }
@@ -402,7 +521,7 @@ export function AssistantRescueView({
       setActiveDraftState(draft);
       onUpdateSessionDraft?.(draft);
       try {
-        sessionStorage.setItem(PENDING_ASSISTANT_DRAFT_KEY, JSON.stringify(draft));
+        sessionStorage.setItem(scopedDraftKey, JSON.stringify(draft));
       } catch {
         // ignore
       }
@@ -438,8 +557,18 @@ export function AssistantRescueView({
   };
 
   const handleSendQuestion = async (questionText: string) => {
-    const trimmed = questionText.trim();
-    if (!trimmed || isSending) return;
+    if (isSending) return;
+    const textCheck = sanitizePlainText(questionText, {
+      fieldLabel: 'Votre demande',
+      required: true,
+      maxLength: 1000,
+    });
+    if (!textCheck.valid) {
+      setChatInputError(textCheck.error || 'Saisissez un message valide (ex. : 4 jours à Abidjan).');
+      return;
+    }
+    const trimmed = textCheck.value || '';
+    setChatInputError(null);
 
     const nowTime = new Date().toLocaleTimeString('fr-FR', {
       hour: '2-digit',
@@ -554,7 +683,7 @@ export function AssistantRescueView({
                   onUpdateSessionDraft?.(parsed.draftItinerary);
                   try {
                     sessionStorage.setItem(
-                      PENDING_ASSISTANT_DRAFT_KEY,
+                      scopedDraftKey,
                       JSON.stringify(parsed.draftItinerary)
                     );
                   } catch {
@@ -626,7 +755,7 @@ export function AssistantRescueView({
         onUpdateSessionDraft?.(data.draftItinerary);
         try {
           sessionStorage.setItem(
-            PENDING_ASSISTANT_DRAFT_KEY,
+            scopedDraftKey,
             JSON.stringify(data.draftItinerary)
           );
         } catch {
@@ -675,6 +804,16 @@ export function AssistantRescueView({
 
   const handleReportIncident = async (e: React.FormEvent) => {
     e.preventDefault();
+    const notesCheck = sanitizePlainText(incidentNotes, {
+      fieldLabel: 'Précisions sur l’imprévu',
+      required: false,
+      maxLength: 600,
+    });
+    if (!notesCheck.valid) {
+      setIncidentNotesError(notesCheck.error || 'Précisions invalides.');
+      return;
+    }
+    setIncidentNotesError(null);
     setIncidentLoading(true);
     try {
       const res = await authorizedFetch('/api/amaro/rescue/incident', {
@@ -686,7 +825,7 @@ export function AssistantRescueView({
           cityId: incidentCity,
           category: incidentCategory,
           folderId: activeFolder?.id,
-          description: incidentNotes,
+          description: notesCheck.value,
         }),
       });
       if (res.ok) {
@@ -857,13 +996,28 @@ export function AssistantRescueView({
               <option value="translation">Chercher un interprète / accompagnateur</option>
             </select>
 
-            <input
-              type="text"
-              value={incidentNotes}
-              onChange={(e) => setIncidentNotes(e.target.value)}
-              placeholder="Précisez l'heure ou le contexte (optionnel)..."
-              className="sm:col-span-2 min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-            />
+            <div className="sm:col-span-2">
+              <input
+                type="text"
+                maxLength={600}
+                value={incidentNotes}
+                onChange={(e) => {
+                  setIncidentNotes(e.target.value);
+                  if (incidentNotesError) setIncidentNotesError(null);
+                }}
+                placeholder="Précisez l'heure ou le contexte (optionnel)..."
+                className={`w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                  incidentNotesError
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
+              />
+              {incidentNotesError && (
+                <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                  {incidentNotesError}
+                </p>
+              )}
+            </div>
 
             <button
               type="submit"
@@ -1012,22 +1166,29 @@ export function AssistantRescueView({
             Obtenez 3 packs complets selon votre budget, vos jours et vos voyageurs
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            AMARO compose 3 séjours complets (accueil aéroport, hébergement, visites, repas, transport retour) à partir des établissements publiés. Choisissez le pack qui vous convient : toutes les réservations sont créées automatiquement pour validation et paiement.
+            AMARO vous propose 3 packs complets (accueil aéroport, hébergement, visites, repas, transport retour) à partir des établissements publiés. <strong>Ce sont uniquement des propositions gratuites</strong> : aucune réservation ni aucun paiement n’est créé tant que vous n’avez pas validé votre choix.
           </p>
         </div>
 
-        <form onSubmit={(e) => void handleGenerateThreePacks(e)} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
+        <form noValidate onSubmit={(e) => void handleGenerateThreePacks(e)} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-start">
           <div className="lg:col-span-2">
             <label className="block text-xs font-semibold mb-1">
               Budget total souhaité
             </label>
             <div className="flex items-center gap-1.5">
               <NumericField
-                min={10}
+                min={1}
                 required
                 value={Number(packBudgetInput) || 0}
-                onValueChange={(v) => setPackBudgetInput(String(v))}
-                className="flex-1 min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                onValueChange={(v) => {
+                  setPackBudgetInput(String(v));
+                  if (packFieldErrors.budget) setPackFieldErrors((p) => ({ ...p, budget: undefined }));
+                }}
+                className={`flex-1 min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                  packFieldErrors.budget
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
               <select
                 value={packCurrency}
@@ -1039,30 +1200,69 @@ export function AssistantRescueView({
                 <option value="USD">USD</option>
               </select>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Repère calculé : ~
+              {computeAutoDailyBudget(
+                Math.max(0, Math.round(Number(packBudgetInput) || 0)),
+                Math.max(1, Math.trunc(Number(packDaysCount) || 1))
+              ).toLocaleString('fr-FR')}{' '}
+              {packCurrency === 'XOF' ? 'FCFA' : packCurrency} / jour
+            </p>
+            {packFieldErrors.budget && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                {packFieldErrors.budget}
+              </p>
+            )}
           </div>
 
           <div>
             <label className="block text-xs font-semibold mb-1">Jours</label>
             <NumericField
               min={2}
-              max={14}
+              max={Math.min(30, maxStayNights + 1)}
               required
               value={packDaysCount}
-              onValueChange={(v) => setPackDaysCount(v)}
-              className="w-full min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              onValueChange={(v) => {
+                setPackDaysCount(v);
+                if (packFieldErrors.daysCount) setPackFieldErrors((p) => ({ ...p, daysCount: undefined }));
+              }}
+              className={`w-full min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                packFieldErrors.daysCount
+                  ? 'border-rose-500 dark:border-rose-500'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
             />
+            {packFieldErrors.daysCount && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                {packFieldErrors.daysCount}
+              </p>
+            )}
           </div>
 
           <div>
             <label className="block text-xs font-semibold mb-1">Voyageurs</label>
             <NumericField
               min={1}
-              max={12}
+              max={maxTravelersPerFolder}
               required
               value={packTravelersCount}
-              onValueChange={(v) => setPackTravelersCount(v)}
-              className="w-full min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              onValueChange={(v) => {
+                setPackTravelersCount(v);
+                if (packFieldErrors.travelersCount) {
+                  setPackFieldErrors((p) => ({ ...p, travelersCount: undefined }));
+                }
+              }}
+              className={`w-full min-h-[42px] px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                packFieldErrors.travelersCount
+                  ? 'border-rose-500 dark:border-rose-500'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
             />
+            {packFieldErrors.travelersCount && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                {packFieldErrors.travelersCount}
+              </p>
+            )}
           </div>
 
           <div>
@@ -1070,10 +1270,25 @@ export function AssistantRescueView({
             <input
               type="date"
               required
+              min={minAllowedArrivalIso}
               value={packStartDate}
-              onChange={(e) => setPackStartDate(e.target.value)}
-              className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+              onChange={(e) => {
+                setPackStartDate(e.target.value);
+                if (packFieldErrors.startDate) {
+                  setPackFieldErrors((p) => ({ ...p, startDate: undefined }));
+                }
+              }}
+              className={`w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                packFieldErrors.startDate
+                  ? 'border-rose-500 dark:border-rose-500'
+                  : 'border-slate-300 dark:border-slate-700'
+              }`}
             />
+            {packFieldErrors.startDate && (
+              <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                {packFieldErrors.startDate}
+              </p>
+            )}
           </div>
 
           <div>
@@ -1097,7 +1312,7 @@ export function AssistantRescueView({
               disabled={packsLoading}
               className="min-h-[44px] px-5 py-2 text-xs font-bold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl hover:opacity-90 disabled:opacity-50"
             >
-              {packsLoading ? 'Calcul des 3 packs...' : 'Générer mes 3 packs (Arrivée → Départ)'}
+              {packsLoading ? 'Calcul des 3 packs...' : 'Voir 3 propositions (sans engagement)'}
             </button>
           </div>
         </form>
@@ -1200,10 +1415,10 @@ export function AssistantRescueView({
                   className="w-full min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-teal-700 hover:bg-teal-600 text-white disabled:opacity-45 transition-colors"
                 >
                   {bookingPackTier === pack.tier
-                    ? 'Création des réservations...'
+                    ? 'Création du dossier...'
                     : isSignedIn
-                    ? `Choisir ce pack (${pack.bookableStepsCount} réservations) et payer`
-                    : 'Se connecter pour réserver ce pack'}
+                    ? `Valider cette proposition (${pack.bookableStepsCount} étapes)`
+                    : 'Se connecter pour valider ce pack'}
                 </button>
               </article>
             ))}
@@ -1381,27 +1596,43 @@ export function AssistantRescueView({
 
       {/* Composer */}
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
           void handleSendQuestion(inputPrompt);
         }}
-        className="pt-3 flex items-center gap-2"
+        className="pt-3 space-y-1.5"
       >
-        <input
-          type="text"
-          value={inputPrompt}
-          onChange={(e) => setInputPrompt(e.target.value)}
-          placeholder={`Ex. : 5 jours à ${activeCountry.cities[0]?.name || activeCountry.nameFr} pour 2 adultes...`}
-          className="flex-1 min-h-[48px] px-4 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl outline-none focus:border-[#0B192C]"
-        />
-        <button
-          type="submit"
-          disabled={isSending || !inputPrompt.trim()}
-          className="min-h-[48px] min-w-[48px] px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl disabled:opacity-50"
-        >
-          <Send className="w-4 h-4" />
-          <span className="hidden sm:inline">Envoyer</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            maxLength={1000}
+            value={inputPrompt}
+            onChange={(e) => {
+              setInputPrompt(e.target.value);
+              if (chatInputError) setChatInputError(null);
+            }}
+            placeholder={`Ex. : 5 jours à ${activeCountry.cities[0]?.name || activeCountry.nameFr} pour 2 adultes...`}
+            className={`flex-1 min-h-[48px] px-4 py-2.5 text-sm bg-white dark:bg-slate-900 border rounded-xl outline-none focus:border-[#0B192C] ${
+              chatInputError
+                ? 'border-rose-500 dark:border-rose-500'
+                : 'border-slate-300 dark:border-slate-700'
+            }`}
+          />
+          <button
+            type="submit"
+            disabled={isSending || !inputPrompt.trim()}
+            className="min-h-[48px] min-w-[48px] px-4 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-xl disabled:opacity-50"
+          >
+            <Send className="w-4 h-4" />
+            <span className="hidden sm:inline">Envoyer</span>
+          </button>
+        </div>
+        {chatInputError && (
+          <p className="text-xs text-rose-600 dark:text-rose-400 px-1">
+            {chatInputError}
+          </p>
+        )}
       </form>
     </div>
   );

@@ -24,6 +24,7 @@ import {
 } from '../../data/beninWebCensusSeed';
 import { TRANSLATIONS } from '../../i18n/translations';
 import { authorizedFetch } from '../../lib/apiClient';
+import { toSafeExternalUrl } from '../../lib/formValidation';
 import { OFFER_PRICE_STATE_LABELS } from '../../lib/offerEngine';
 import { ListingTrustBadge } from './ListingTrustBadge';
 import { NumericField } from './NumericField';
@@ -553,20 +554,24 @@ export const AdminCensusTab: React.FC<AdminCensusTabProps> = ({
                   Sources web réellement consultées :
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
-                  {rec.sources.map((src, idx) => (
-                    <a
-                      key={`${src.url}-${idx}`}
-                      href={src.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline font-medium"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>
-                        {src.label} (consulté le {src.consultedAt})
-                      </span>
-                    </a>
-                  ))}
+                  {rec.sources.map((src, idx) => {
+                    const safeUrl = toSafeExternalUrl(src.url);
+                    if (!safeUrl) return null;
+                    return (
+                      <a
+                        key={`${safeUrl}-${idx}`}
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline font-medium"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>
+                          {src.label} (consulté le {src.consultedAt})
+                        </span>
+                      </a>
+                    );
+                  })}
                 </div>
               </div>
 

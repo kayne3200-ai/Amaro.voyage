@@ -10,6 +10,7 @@ import {
   Plus,
   Send,
   ShieldCheck,
+  Star,
   AlertTriangle,
   CalendarX2,
   Trash2,
@@ -27,6 +28,7 @@ import type {
   ProviderThankYouDoc,
   ReservationDoc,
   ServiceCategory,
+  TravelerReviewDoc,
 } from '../../types/amaro';
 import { useCountriesRegistry } from '../../data/lightCountriesRegistry';
 import { authorizedFetch } from '../../lib/apiClient';
@@ -41,6 +43,13 @@ import {
   IdentityVerificationModal,
 } from './IdentityVerificationModal';
 import { NumericField } from './NumericField';
+import {
+  getTodayIso,
+  sanitizePlainText,
+  validateEmailAddress,
+  validatePhoneCiOrIntl,
+  validateTimeHhMm,
+} from '../../lib/formValidation';
 
 
 const CATEGORY_LIST: ServiceCategory[] = [
@@ -88,6 +97,7 @@ interface PromoteServicesViewProps {
   onRefreshOffers?: () => void;
   providerReservations: ReservationDoc[];
   providerThankYous: ProviderThankYouDoc[];
+  approvedReviews?: TravelerReviewDoc[];
   providerIdentityByRes?: Record<string, IdentityVerificationDoc>;
   vaultKeyConfirmedByOwner?: boolean;
   platformContentMap: Record<string, PlatformContentDoc>;
@@ -157,6 +167,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
   onRefreshOffers,
   providerReservations,
   providerThankYous,
+  approvedReviews = [],
   providerIdentityByRes = {},
   vaultKeyConfirmedByOwner = false,
   platformContentMap: _platformContentMap,
@@ -186,6 +197,10 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
   }, [countriesRegistry, selectedCountryCode]);
 
   const [showApplicationForm, setShowApplicationForm] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [showApplicationForm]);
   const [businessName, setBusinessName] = useState('');
   const [category, setCategory] = useState<ServiceCategory>('accommodation');
   const [cityId, setCityId] = useState<string>(() => currentCountry.cities[0]?.id || 'abidjan');
@@ -208,6 +223,11 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
   const [editingServiceId, setEditingServiceId] = useState<string>('');
   const [srvTitle, setSrvTitle] = useState('');
   const [srvCategory, setSrvCategory] = useState<ServiceCategory>('accommodation');
+  const [replyDraftByReview, setReplyDraftByReview] = useState<Record<string, string>>({});
+  const [replySubmittingId, setReplySubmittingId] = useState<string | null>(null);
+  const [localRepliesByReview, setLocalRepliesByReview] = useState<
+    Record<string, { reply: string; authorName: string; atIso: string }>
+  >({});
   const [srvCity, setSrvCity] = useState<string>(() => currentCountry.cities[0]?.id || 'abidjan');
   const [srvAddress, setSrvAddress] = useState('');
   const [srvPrice, setSrvPrice] = useState<number>(25000);
@@ -256,6 +276,13 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
   const [editPayoutNumber, setEditPayoutNumber] = useState('');
   const [editRegistrationRef, setEditRegistrationRef] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  const [regFieldErrors, setRegFieldErrors] = useState<Record<string, string>>({});
+  const [srvFieldErrors, setSrvFieldErrors] = useState<Record<string, string>>({});
+  const [offerFieldErrors, setOfferFieldErrors] = useState<Record<string, string>>({});
+  const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
+  const [replyErrorByReview, setReplyErrorByReview] = useState<Record<string, string>>({});
+  const [resAltErrorByRes, setResAltErrorByRes] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (currentUserEmail && !email) {
@@ -324,33 +351,100 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
 
   const handleSubmitRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!acceptedConvention || submitting) return;
+    if (submitting) return;
+    const errs: Record<string, string> = {};
+
+    const bizCheck = sanitizePlainText(businessName, {
+      fieldLabel: 'Nom de l’activité',
+      minLength: 2,
+      maxLength: 135,
+      required: true,
+      example: 'Ex. : Résidence Lagune Abidjan',
+    });
+    if (!bizCheck.valid && bizCheck.error) errs.businessName = bizCheck.error;
+
+    const zoneCheck = sanitizePlainText(publicZone, {
+      fieldLabel: 'Quartier / Zone',
+      minLength: 2,
+      maxLength: 120,
+      required: true,
+      example: 'Ex. : Cocody Riviera',
+    });
+    if (!zoneCheck.valid && zoneCheck.error) errs.publicZone = zoneCheck.error;
+
+    const waCheck = validatePhoneCiOrIntl(whatsapp, true);
+    if (!waCheck.valid && waCheck.error) errs.whatsapp = waCheck.error;
+
+    const mailCheck = validateEmailAddress(email || currentUserEmail || '', true);
+    if (!mailCheck.valid && mailCheck.error) errs.email = mailCheck.error;
+
+    const payoutCheck = validatePhoneCiOrIntl(payoutNumber, true);
+    if (!payoutCheck.valid && payoutCheck.error) errs.payoutNumber = payoutCheck.error;
+
+    const descCheck = sanitizePlainText(descriptionFr, {
+      fieldLabel: 'Description de l’activité',
+      minLength: 10,
+      maxLength: 1400,
+      required: true,
+      example: 'Ex. : Résidence calme à Cocody avec climatisation, Wi-Fi et parking gardé.',
+    });
+    if (!descCheck.valid && descCheck.error) errs.descriptionFr = descCheck.error;
+
+    const taxCheck = taxOrRegistrationId.trim()
+      ? sanitizePlainText(taxOrRegistrationId, {
+          fieldLabel: 'RCCM / Référence légale',
+          maxLength: 80,
+          required: false,
+        })
+      : { valid: true, value: '' };
+    if (!taxCheck.valid && taxCheck.error) errs.taxOrRegistrationId = taxCheck.error;
+
     const cleanedPhotos = applicationPhotos
       .map((p) => ({ url: p.url.trim(), sourceUrl: p.sourceUrl.trim() }))
       .filter((p) => p.url.length > 0);
     if (cleanedPhotos.length === 0) {
-      onNotify?.('Ajoutez au moins une photo réelle avec le lien de la page d’origine.');
+      errs.photos =
+        'Ajoutez au moins 1 photo réelle (lien https://...) avec le lien de la page d’origine (ex. : https://votre-site.ci/chambre.jpg).';
+    } else if (
+      cleanedPhotos.some(
+        (p) => !/^https?:\/\/\S+/i.test(p.url) || !p.sourceUrl || !/^https?:\/\/\S+/i.test(p.sourceUrl)
+      )
+    ) {
+      errs.photos =
+        'Chaque photo et sa page d’origine doivent être des liens complets commençant par https:// (ex. : https://exemple.ci/photo.jpg).';
+    }
+
+    if (!acceptedConvention) {
+      errs.acceptedConvention =
+        'Cochez la case d’acceptation de la convention partenaire avant d’envoyer votre dossier.';
+    }
+
+    setRegFieldErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      onNotify?.('Corrigez les champs signalés dans le formulaire partenaire.');
       return;
     }
+
     setSubmitting(true);
     try {
       const ok = await onRegisterProviderViaPromote({
-        businessName,
+        businessName: bizCheck.value!,
         category,
         cityId,
-        publicZone,
-        descriptionFr,
-        phone: phone || whatsapp,
-        whatsapp,
-        email: email || currentUserEmail || '',
+        publicZone: zoneCheck.value!,
+        descriptionFr: descCheck.value!,
+        phone: waCheck.value || phone,
+        whatsapp: waCheck.value!,
+        email: mailCheck.value!,
         payoutMethod,
-        payoutNumber,
+        payoutNumber: payoutCheck.value!,
         photos: cleanedPhotos,
-        taxOrRegistrationId,
+        taxOrRegistrationId: taxCheck.value || '',
         acceptedConvention,
         claimDirectoryServiceId: claimDirectoryServiceId.trim() || undefined,
       });
       if (ok) {
+        setRegFieldErrors({});
         setShowApplicationForm(false);
       }
     } finally {
@@ -371,32 +465,101 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
     setSrvPhotoUrl(srv.customPhotoUrl || '');
     setSrvPhotoSource(srv.photoSource || '');
     setBlockedDatesText((srv.blockedDates || []).join(', '));
+    setSrvFieldErrors({});
   };
 
   const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingService) return;
-    const blockedDates = blockedDatesText
+    const errs: Record<string, string> = {};
+
+    const titleCheck = sanitizePlainText(srvTitle, {
+      fieldLabel: 'Nom de la prestation',
+      minLength: 2,
+      maxLength: 140,
+      required: true,
+      example: 'Ex. : Suite Lagune Climatisation',
+    });
+    if (!titleCheck.valid && titleCheck.error) errs.srvTitle = titleCheck.error;
+
+    const addrCheck = sanitizePlainText(srvAddress, {
+      fieldLabel: 'Adresse / Quartier',
+      minLength: 2,
+      maxLength: 160,
+      required: true,
+      example: 'Ex. : Cocody Riviera 2, Rue des Jardins',
+    });
+    if (!addrCheck.valid && addrCheck.error) errs.srvAddress = addrCheck.error;
+
+    const descCheck = sanitizePlainText(srvDesc, {
+      fieldLabel: 'Description de la prestation',
+      minLength: 10,
+      maxLength: 1600,
+      required: true,
+      example: 'Ex. : Suite avec petit-déjeuner inclus, accueil 24h/24 et Wi-Fi.',
+    });
+    if (!descCheck.valid && descCheck.error) errs.srvDesc = descCheck.error;
+
+    if (!Number.isInteger(Number(srvPrice)) || Number(srvPrice) < 0 || Number(srvPrice) > 50_000_000) {
+      errs.srvPrice = 'Indiquez un tarif entier positif en FCFA (ex. : 35000).';
+    }
+    if (!Number.isInteger(Number(srvCapacity)) || Number(srvCapacity) < 1 || Number(srvCapacity) > 100) {
+      errs.srvCapacity = 'Indiquez une capacité entière entre 1 et 100 personnes (ex. : 2).';
+    }
+
+    const cleanPhotoUrl = srvPhotoUrl.trim();
+    const cleanPhotoSource = srvPhotoSource.trim();
+    if (cleanPhotoUrl) {
+      if (!/^https?:\/\/\S+/i.test(cleanPhotoUrl)) {
+        errs.srvPhotoUrl = 'Le lien photo doit commencer par https:// (ex. : https://exemple.ci/photo.jpg).';
+      }
+      if (!cleanPhotoSource || !/^https?:\/\/\S+/i.test(cleanPhotoSource)) {
+        errs.srvPhotoSource = 'Indiquez le lien https:// de la page d’origine de cette photo.';
+      }
+    }
+
+    const todayIso = getTodayIso();
+    const rawTokens = blockedDatesText
       .split(',')
       .map((d) => d.trim())
-      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+      .filter(Boolean);
+    const blockedDates: string[] = [];
+    for (const tok of rawTokens) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tok)) {
+        errs.blockedDatesText = `Date invalide « ${tok} ». Format attendu : AAAA-MM-JJ séparé par des virgules (ex. : ${todayIso}).`;
+        break;
+      }
+      if (tok < todayIso) {
+        errs.blockedDatesText = `La date indisponible « ${tok} » est déjà passée (utilisez une date à partir du ${todayIso}).`;
+        break;
+      }
+      blockedDates.push(tok);
+    }
+
+    setSrvFieldErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      onNotify?.('Corrigez les champs signalés avant d’enregistrer la prestation.');
+      return;
+    }
+
     setSavingService(true);
     try {
       const result = await onCreateOrUpdateProviderService({
         id: editingServiceId || undefined,
-        title: srvTitle,
+        title: titleCheck.value!,
         category: srvCategory,
         cityId: srvCity,
-        address: srvAddress || srvCity,
-        priceAmount: srvPrice,
-        capacity: srvCapacity,
+        address: addrCheck.value!,
+        priceAmount: Math.round(Number(srvPrice)),
+        capacity: Math.round(Number(srvCapacity)),
         durationMinutes: srvDuration,
-        description: srvDesc,
-        customPhotoUrl: srvPhotoUrl.trim(),
-        photoSource: srvPhotoSource.trim(),
+        description: descCheck.value!,
+        customPhotoUrl: cleanPhotoUrl,
+        photoSource: cleanPhotoSource,
         blockedDates,
       });
       if (result !== false) {
+        setSrvFieldErrors({});
         setEditingServiceId('');
         setSrvTitle('');
         setSrvAddress('');
@@ -549,7 +712,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                 </button>
               </div>
 
-              <form onSubmit={(e) => void handleSubmitRegistration(e)} className="space-y-4">
+              <form onSubmit={(e) => void handleSubmitRegistration(e)} noValidate className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -564,6 +727,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       placeholder={`Ex. : Résidence Lagune ${currentCountry.cities[0]?.name || 'Abidjan'}`}
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     />
+                    {regFieldErrors.businessName && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.businessName}</p>
+                    )}
                   </div>
 
                   <div>
@@ -621,6 +787,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       placeholder="Ex. : Cocody Riviera, Assinie KM 12..."
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     />
+                    {regFieldErrors.publicZone && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.publicZone}</p>
+                    )}
                   </div>
 
                   <div>
@@ -639,6 +808,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       placeholder="+225 07 XX XX XX XX"
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     />
+                    {regFieldErrors.whatsapp && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.whatsapp}</p>
+                    )}
                   </div>
 
                   <div>
@@ -653,6 +825,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       placeholder="contact@mon-activite.ci"
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     />
+                    {regFieldErrors.email && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.email}</p>
+                    )}
                   </div>
 
                   <div>
@@ -683,6 +858,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       placeholder="+225 07 XX XX XX XX"
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
                     />
+                    {regFieldErrors.payoutNumber && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.payoutNumber}</p>
+                    )}
                     <p className="text-[11px] text-slate-500 mt-1">
                       Confidentiel : visible uniquement par vous et l&apos;administrateur AMARO.
                     </p>
@@ -702,6 +880,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                     placeholder="Décrivez votre lieu, vos horaires, votre capacité d’accueil ou votre spécialité..."
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                   />
+                  {regFieldErrors.descriptionFr && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.descriptionFr}</p>
+                  )}
                 </div>
 
                 {/* Photos réelles obligatoires + lien d'origine */}
@@ -782,16 +963,24 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       </div>
                     ))}
                   </div>
+                  {regFieldErrors.photos && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400">{regFieldErrors.photos}</p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    value={taxOrRegistrationId}
-                    onChange={(e) => setTaxOrRegistrationId(e.target.value)}
-                    placeholder="RCCM / Référence légale (facultatif)"
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
+                  <div>
+                    <input
+                      type="text"
+                      value={taxOrRegistrationId}
+                      onChange={(e) => setTaxOrRegistrationId(e.target.value)}
+                      placeholder="RCCM / Référence légale (facultatif)"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    {regFieldErrors.taxOrRegistrationId && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{regFieldErrors.taxOrRegistrationId}</p>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={claimDirectoryServiceId}
@@ -832,6 +1021,9 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       <strong>« Demande en attente »</strong> jusqu&apos;à l&apos;accord de l&apos;administrateur.
                     </label>
                   </div>
+                  {regFieldErrors.acceptedConvention && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400">{regFieldErrors.acceptedConvention}</p>
+                  )}
                 </div>
 
                 <button
@@ -1051,6 +1243,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
                         <input
                           type="date"
+                          min={getTodayIso()}
                           value={altDateByRes[res.id] ?? res.scheduledDate}
                           onChange={(e) =>
                             setAltDateByRes((prev) => ({ ...prev, [res.id]: e.target.value }))
@@ -1067,6 +1260,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                         />
                         <input
                           type="text"
+                          maxLength={300}
                           value={altProposalByRes[res.id] || ''}
                           onChange={(e) =>
                             setAltProposalByRes((prev) => ({ ...prev, [res.id]: e.target.value }))
@@ -1075,6 +1269,11 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                           className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                         />
                       </div>
+                      {resAltErrorByRes[res.id] && (
+                        <p className="text-xs text-rose-700 dark:text-rose-400">
+                          {resAltErrorByRes[res.id]}
+                        </p>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -1132,17 +1331,54 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const chosenDate = altDateByRes[res.id] || res.scheduledDate;
+                            const chosenTime = altTimeByRes[res.id] || res.scheduledTime;
+                            const todayIso = getTodayIso();
+                            if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenDate) || chosenDate < todayIso) {
+                              setResAltErrorByRes((prev) => ({
+                                ...prev,
+                                [res.id]: `La date proposée doit être aujourd’hui ou dans le futur (à partir du ${todayIso}).`,
+                              }));
+                              return;
+                            }
+                            const timeCheck = validateTimeHhMm(chosenTime, 'Heure alternative');
+                            if (!timeCheck.valid) {
+                              setResAltErrorByRes((prev) => ({
+                                ...prev,
+                                [res.id]: timeCheck.error || 'Heure invalide (ex. : 14:30).',
+                              }));
+                              return;
+                            }
+                            const noteCheck = sanitizePlainText(
+                              altProposalByRes[res.id] ||
+                                'Autre créneau disponible — à valider par le voyageur',
+                              {
+                                fieldLabel: 'Message alternatif',
+                                maxLength: 300,
+                                required: true,
+                              }
+                            );
+                            if (!noteCheck.valid) {
+                              setResAltErrorByRes((prev) => ({
+                                ...prev,
+                                [res.id]: noteCheck.error || 'Message alternatif invalide.',
+                              }));
+                              return;
+                            }
+                            setResAltErrorByRes((prev) => {
+                              const next = { ...prev };
+                              delete next[res.id];
+                              return next;
+                            });
                             void onProviderRespondReservation({
                               reservation: res,
                               decision: 'propose_alternative',
-                              alternativeProposal:
-                                altProposalByRes[res.id] ||
-                                'Autre créneau disponible — à valider par le voyageur',
-                              scheduledDate: altDateByRes[res.id] || res.scheduledDate,
-                              scheduledTime: altTimeByRes[res.id] || res.scheduledTime,
-                            })
-                          }
+                              alternativeProposal: noteCheck.value!,
+                              scheduledDate: chosenDate,
+                              scheduledTime: timeCheck.value!,
+                            });
+                          }}
                           className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
                         >
                           Proposer une alternative
@@ -1357,6 +1593,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
 
             <form
               onSubmit={(e) => void handleSaveService(e)}
+              noValidate
               className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3"
             >
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
@@ -1366,15 +1603,20 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                   : 'Ajouter une nouvelle prestation'}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <input
-                  type="text"
-                  required
-                  minLength={2}
-                  value={srvTitle}
-                  onChange={(e) => setSrvTitle(e.target.value)}
-                  placeholder="Nom de la prestation *"
-                  className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
+                <div>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    value={srvTitle}
+                    onChange={(e) => setSrvTitle(e.target.value)}
+                    placeholder="Nom de la prestation *"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.srvTitle && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvTitle}</p>
+                  )}
+                </div>
                 <select
                   value={srvCategory}
                   onChange={(e) => setSrvCategory(e.target.value as ServiceCategory)}
@@ -1401,67 +1643,102 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                     </optgroup>
                   ))}
                 </select>
-                <input
-                  type="text"
-                  required
-                  value={srvAddress}
-                  onChange={(e) => setSrvAddress(e.target.value)}
-                  placeholder="Adresse / Quartier *"
-                  className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <NumericField
-                  min={0}
-                  required
-                  value={srvPrice}
-                  onValueChange={setSrvPrice}
-                  placeholder="Prix en FCFA *"
-                  className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <NumericField
-                  min={1}
-                  max={100}
-                  required
-                  value={srvCapacity}
-                  onValueChange={setSrvCapacity}
-                  placeholder="Capacité max *"
-                  className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <input
-                  type="url"
-                  value={srvPhotoUrl}
-                  onChange={(e) => setSrvPhotoUrl(e.target.value)}
-                  placeholder="Lien photo réelle (https://...) — 1 photo = 1 fiche"
-                  className="sm:col-span-2 min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <input
-                  type="text"
-                  value={srvPhotoSource}
-                  onChange={(e) => setSrvPhotoSource(e.target.value)}
-                  placeholder="Lien page d'origine photo (obligatoire si photo)"
-                  className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-                <input
-                  type="text"
-                  value={blockedDatesText}
-                  onChange={(e) => setBlockedDatesText(e.target.value)}
-                  placeholder="Dates indisponibles (AAAA-MM-JJ) : 2026-12-24, 2026-12-25"
-                  className="sm:col-span-3 min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
+                <div>
+                  <input
+                    type="text"
+                    required
+                    value={srvAddress}
+                    onChange={(e) => setSrvAddress(e.target.value)}
+                    placeholder="Adresse / Quartier *"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.srvAddress && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvAddress}</p>
+                  )}
+                </div>
+                <div>
+                  <NumericField
+                    min={0}
+                    required
+                    value={srvPrice}
+                    onValueChange={setSrvPrice}
+                    placeholder="Prix en FCFA *"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.srvPrice && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvPrice}</p>
+                  )}
+                </div>
+                <div>
+                  <NumericField
+                    min={1}
+                    max={100}
+                    required
+                    value={srvCapacity}
+                    onValueChange={setSrvCapacity}
+                    placeholder="Capacité max *"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.srvCapacity && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvCapacity}</p>
+                  )}
+                </div>
+                <div className="sm:col-span-2">
+                  <input
+                    type="url"
+                    value={srvPhotoUrl}
+                    onChange={(e) => setSrvPhotoUrl(e.target.value)}
+                    placeholder="Lien photo réelle (https://...) — 1 photo = 1 fiche"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.srvPhotoUrl && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvPhotoUrl}</p>
+                  )}
+                </div>
+                <div>
+                  <input
+                    type="text"
+                    value={srvPhotoSource}
+                    onChange={(e) => setSrvPhotoSource(e.target.value)}
+                    placeholder="Lien page d'origine photo (obligatoire si photo)"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.srvPhotoSource && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvPhotoSource}</p>
+                  )}
+                </div>
+                <div className="sm:col-span-3">
+                  <input
+                    type="text"
+                    value={blockedDatesText}
+                    onChange={(e) => setBlockedDatesText(e.target.value)}
+                    placeholder={`Dates indisponibles (AAAA-MM-JJ) : ex. ${getTodayIso()}`}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                  {srvFieldErrors.blockedDatesText && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.blockedDatesText}</p>
+                  )}
+                </div>
               </div>
               {!srvPhotoUrl.trim() && (
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 rounded-lg">
                   Sans photo réelle, la fiche portera le statut <strong>« photo à ajouter »</strong> et restera cachée aux clients.
                 </p>
               )}
-              <textarea
-                rows={2}
-                required
-                minLength={10}
-                value={srvDesc}
-                onChange={(e) => setSrvDesc(e.target.value)}
-                placeholder="Description précise (10 caractères min) : prestations incluses, horaires, conditions..."
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
+              <div>
+                <textarea
+                  rows={2}
+                  required
+                  minLength={10}
+                  value={srvDesc}
+                  onChange={(e) => setSrvDesc(e.target.value)}
+                  placeholder="Description précise (10 caractères min) : prestations incluses, horaires, conditions..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+                {srvFieldErrors.srvDesc && (
+                  <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{srvFieldErrors.srvDesc}</p>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="submit"
@@ -1597,10 +1874,57 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                 })()}
 
                 <form
+                  noValidate
                   onSubmit={async (e) => {
                     e.preventDefault();
                     const targetSrvId = offerServiceId || myServices[0]?.id;
-                    if (!targetSrvId || !offerName.trim() || offerSaving) return;
+                    if (!targetSrvId || offerSaving) return;
+                    const errs: Record<string, string> = {};
+                    const nameCheck = sanitizePlainText(offerName, {
+                      fieldLabel: 'Nom de l’offre',
+                      minLength: 2,
+                      maxLength: 140,
+                      required: true,
+                      example: 'Ex. : Chambre Double Vue Mer',
+                    });
+                    if (!nameCheck.valid && nameCheck.error) errs.offerName = nameCheck.error;
+
+                    const unitCheck = sanitizePlainText(offerUnit || 'par nuit', {
+                      fieldLabel: 'Unité tarifaire',
+                      minLength: 2,
+                      maxLength: 50,
+                      required: true,
+                      example: 'Ex. : par nuit',
+                    });
+                    if (!unitCheck.valid && unitCheck.error) errs.offerUnit = unitCheck.error;
+
+                    const descCheck = sanitizePlainText(offerDesc, {
+                      fieldLabel: 'Description courte',
+                      maxLength: 500,
+                      required: false,
+                    });
+                    if (!descCheck.valid && descCheck.error) errs.offerDesc = descCheck.error;
+
+                    const condCheck = sanitizePlainText(offerBedsOrCondition, {
+                      fieldLabel: 'Lits / Caution / Formule',
+                      maxLength: 160,
+                      required: false,
+                    });
+                    if (!condCheck.valid && condCheck.error) errs.offerCond = condCheck.error;
+
+                    if (
+                      offerPriceState !== 'price_on_request' &&
+                      (!Number.isInteger(Number(offerPriceAmount)) || Number(offerPriceAmount) <= 0)
+                    ) {
+                      errs.offerPriceAmount = 'Indiquez un montant entier positif supérieur à 0 (ex. : 35000).';
+                    }
+                    if (!Number.isInteger(Number(offerCapacity)) || Number(offerCapacity) < 1 || Number(offerCapacity) > 100) {
+                      errs.offerCapacity = 'Indiquez une capacité entière entre 1 et 100 personnes (ex. : 2).';
+                    }
+
+                    setOfferFieldErrors(errs);
+                    if (Object.keys(errs).length > 0) return;
+
                     const targetSrv = myServices.find((s) => s.id === targetSrvId);
                     setOfferSaving(true);
                     try {
@@ -1610,32 +1934,32 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                         body: JSON.stringify({
                           ...(editingOfferId ? { id: editingOfferId } : {}),
                           serviceId: targetSrvId,
-                          name: offerName.trim(),
-                          shortDescription: offerDesc.trim(),
+                          name: nameCheck.value!,
+                          shortDescription: descCheck.value || '',
                           offerKind,
                           priceState: offerPriceState,
                           priceAmount:
-                            offerPriceState === 'price_on_request' ? 0 : Math.max(0, offerPriceAmount),
+                            offerPriceState === 'price_on_request' ? 0 : Math.round(Number(offerPriceAmount)),
                           originalCurrency: offerCurrency,
-                          priceUnit: offerUnit.trim() || 'par nuit',
+                          priceUnit: unitCheck.value || 'par nuit',
                           sourceName: `Déclaré par le Partenaire AMARO (${myProvider.businessName})`,
                           sourceUrl: '',
                           ...(targetSrv?.category === 'accommodation'
                             ? {
-                                maxGuests: Math.max(1, offerCapacity),
-                                bedsDescription: offerBedsOrCondition.trim() || 'non précisé',
+                                maxGuests: Math.round(Number(offerCapacity)),
+                                bedsDescription: condCheck.value || 'non précisé',
                                 hasAirConditioning: offerHasAc,
                               }
                             : targetSrv?.category === 'transport'
                             ? {
-                                seats: Math.max(1, offerCapacity),
+                                seats: Math.round(Number(offerCapacity)),
                                 hasAirConditioning: offerHasAc,
                                 driverOption: offerDriverOption,
-                                depositInfo: offerBedsOrCondition.trim() || 'non précisé',
+                                depositInfo: condCheck.value || 'non précisé',
                               }
                             : {
-                                maxGuests: Math.max(1, offerCapacity),
-                                formulaType: offerBedsOrCondition.trim() || undefined,
+                                maxGuests: Math.round(Number(offerCapacity)),
+                                formulaType: condCheck.value || undefined,
                               }),
                         }),
                       });
@@ -1649,6 +1973,7 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                           ? 'Offre détaillée mise à jour avec historique.'
                           : 'Offre détaillée ajoutée à votre prestation.'
                       );
+                      setOfferFieldErrors({});
                       setEditingOfferId('');
                       setOfferName('');
                       setOfferDesc('');
@@ -1672,15 +1997,20 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                         </option>
                       ))}
                     </select>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      value={offerName}
-                      onChange={(e) => setOfferName(e.target.value)}
-                      placeholder="Nom de l'offre (ex: Chambre Double Vue Mer, SUV 4x4) *"
-                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
+                    <div>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={offerName}
+                        onChange={(e) => setOfferName(e.target.value)}
+                        placeholder="Nom de l'offre (ex: Chambre Double Vue Mer, SUV 4x4) *"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                      {offerFieldErrors.offerName && (
+                        <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{offerFieldErrors.offerName}</p>
+                      )}
+                    </div>
                     <select
                       value={offerKind}
                       onChange={(e) => setOfferKind(e.target.value as OfferKind)}
@@ -1705,47 +2035,67 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       <option value="price_to_verify">Prix indicatif à vérifier</option>
                       <option value="price_on_request">Tarif sur demande</option>
                     </select>
-                    <div className="flex gap-2">
+                    <div>
+                      <div className="flex gap-2">
+                        <NumericField
+                          min={0}
+                          disabled={offerPriceState === 'price_on_request'}
+                          value={offerPriceState === 'price_on_request' ? 0 : offerPriceAmount}
+                          onValueChange={setOfferPriceAmount}
+                          placeholder="Montant"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
+                        />
+                        <select
+                          value={offerCurrency}
+                          onChange={(e) => setOfferCurrency(e.target.value as CurrencyCode)}
+                          className="px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                        >
+                          <option value="XOF">XOF</option>
+                          <option value="EUR">EUR</option>
+                          <option value="USD">USD</option>
+                        </select>
+                      </div>
+                      {offerFieldErrors.offerPriceAmount && (
+                        <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{offerFieldErrors.offerPriceAmount}</p>
+                      )}
+                    </div>
+                    <div>
+                      <input
+                        type="text"
+                        value={offerUnit}
+                        onChange={(e) => setOfferUnit(e.target.value)}
+                        placeholder="Unité (par nuit, par jour, par personne)"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                      {offerFieldErrors.offerUnit && (
+                        <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{offerFieldErrors.offerUnit}</p>
+                      )}
+                    </div>
+                    <div>
                       <NumericField
-                        min={0}
-                        disabled={offerPriceState === 'price_on_request'}
-                        value={offerPriceState === 'price_on_request' ? 0 : offerPriceAmount}
-                        onValueChange={setOfferPriceAmount}
-                        placeholder="Montant"
+                        min={1}
+                        max={100}
+                        value={offerCapacity}
+                        onValueChange={setOfferCapacity}
+                        placeholder="Capacité max / places *"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
                       />
-                      <select
-                        value={offerCurrency}
-                        onChange={(e) => setOfferCurrency(e.target.value as CurrencyCode)}
-                        className="px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
-                      >
-                        <option value="XOF">XOF</option>
-                        <option value="EUR">EUR</option>
-                        <option value="USD">USD</option>
-                      </select>
+                      {offerFieldErrors.offerCapacity && (
+                        <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{offerFieldErrors.offerCapacity}</p>
+                      )}
                     </div>
-                    <input
-                      type="text"
-                      value={offerUnit}
-                      onChange={(e) => setOfferUnit(e.target.value)}
-                      placeholder="Unité (par nuit, par jour, par personne)"
-                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                    <NumericField
-                      min={1}
-                      max={100}
-                      value={offerCapacity}
-                      onValueChange={setOfferCapacity}
-                      placeholder="Capacité max / places *"
-                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
-                    />
-                    <input
-                      type="text"
-                      value={offerBedsOrCondition}
-                      onChange={(e) => setOfferBedsOrCondition(e.target.value)}
-                      placeholder="Lits / Caution / Formule (ex: 1 lit King, Caution 200 000 XOF)"
-                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
+                    <div>
+                      <input
+                        type="text"
+                        value={offerBedsOrCondition}
+                        onChange={(e) => setOfferBedsOrCondition(e.target.value)}
+                        placeholder="Lits / Caution / Formule (ex: 1 lit King, Caution 200 000 XOF)"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                      {offerFieldErrors.offerCond && (
+                        <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{offerFieldErrors.offerCond}</p>
+                      )}
+                    </div>
                     <div className="flex items-center gap-3">
                       <label className="inline-flex items-center gap-1.5">
                         <input
@@ -1772,13 +2122,18 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <input
-                    type="text"
-                    value={offerDesc}
-                    onChange={(e) => setOfferDesc(e.target.value)}
-                    placeholder="Description courte factuelle des équipements ou conditions incluses..."
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
+                  <div>
+                    <input
+                      type="text"
+                      value={offerDesc}
+                      onChange={(e) => setOfferDesc(e.target.value)}
+                      placeholder="Description courte factuelle des équipements ou conditions incluses..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    {offerFieldErrors.offerDesc && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{offerFieldErrors.offerDesc}</p>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="submit"
@@ -1837,6 +2192,141 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
             </section>
           )}
 
+          {/* Verified Public Reviews & Provider Reply (Séjour vérifié) */}
+          {(() => {
+            const myServiceIds = new Set(myServices.map((s) => s.id));
+            const relevantReviews = approvedReviews.filter(
+              (rv) =>
+                rv.moderationStatus === 'approved' &&
+                !rv.isDemoData &&
+                (myServiceIds.has(rv.serviceId) ||
+                  (myProvider?.ownerId && rv.providerOwnerId === myProvider.ownerId))
+            );
+            if (relevantReviews.length === 0) return null;
+            return (
+              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Star className="w-5 h-5 text-amber-500" />
+                    <span>Avis clients vérifiés &amp; Vos réponses ({relevantReviews.length})</span>
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Ces avis proviennent uniquement de séjours confirmés et terminés. Vous pouvez y répondre officiellement.
+                  </p>
+                </div>
+                <div className="space-y-3">
+                  {relevantReviews.map((rv) => {
+                    const localReply = localRepliesByReview[rv.id];
+                    const shownReply = localReply?.reply || rv.providerReply;
+                    const shownAuthor = localReply?.authorName || rv.providerReplyAuthorName;
+                    return (
+                      <article
+                        key={rv.id}
+                        className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <strong className="text-slate-900 dark:text-white">
+                            {rv.serviceTitle} · {rv.rating}/5 · {rv.authorDisplayName}
+                          </strong>
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            Séjour vérifié
+                          </span>
+                        </div>
+                        <p className="text-slate-700 dark:text-slate-300">« {rv.comment} »</p>
+                        {shownReply ? (
+                          <div className="pl-3 border-l-2 border-amber-500 text-slate-700 dark:text-slate-300">
+                            <p className="font-semibold text-amber-800 dark:text-amber-300">
+                              Votre réponse ({shownAuthor || myProvider.businessName}) :
+                            </p>
+                            <p>{shownReply}</p>
+                          </div>
+                        ) : (
+                          <div className="space-y-1 pt-1">
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                maxLength={500}
+                                value={replyDraftByReview[rv.id] || ''}
+                                onChange={(e) =>
+                                  setReplyDraftByReview((p) => ({ ...p, [rv.id]: e.target.value }))
+                                }
+                                placeholder="Répondre à cet avis client..."
+                                className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                              />
+                              <button
+                                type="button"
+                                disabled={replySubmittingId === rv.id}
+                                onClick={async () => {
+                                  const replyCheck = sanitizePlainText(replyDraftByReview[rv.id] || '', {
+                                    fieldLabel: 'Réponse à l’avis',
+                                    minLength: 3,
+                                    maxLength: 500,
+                                    required: true,
+                                    example: 'Ex. : Merci beaucoup pour votre séjour !',
+                                  });
+                                  if (!replyCheck.valid) {
+                                    setReplyErrorByReview((p) => ({
+                                      ...p,
+                                      [rv.id]: replyCheck.error || 'Réponse invalide.',
+                                    }));
+                                    return;
+                                  }
+                                  const text = replyCheck.value!;
+                                  setReplyErrorByReview((p) => {
+                                    const next = { ...p };
+                                    delete next[rv.id];
+                                    return next;
+                                  });
+                                  setReplySubmittingId(rv.id);
+                                  try {
+                                    const resp = await authorizedFetch(`/api/amaro/reviews/${rv.id}/reply`, {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ reply: text }),
+                                    });
+                                    const data = await resp.json().catch(() => ({}));
+                                    if (!resp.ok) {
+                                      onNotify?.(data?.error || 'Impossible d’enregistrer la réponse.');
+                                      return;
+                                    }
+                                    setLocalRepliesByReview((p) => ({
+                                      ...p,
+                                      [rv.id]: {
+                                        reply: data?.review?.providerReply || text,
+                                        authorName:
+                                          data?.review?.providerReplyAuthorName || myProvider.businessName,
+                                        atIso: data?.review?.providerReplyAtIso || new Date().toISOString(),
+                                      },
+                                    }));
+                                    setReplyDraftByReview((p) => ({ ...p, [rv.id]: '' }));
+                                    onNotify?.('Réponse publiée sous l’avis client.');
+                                  } catch {
+                                    onNotify?.('Erreur réseau lors de la réponse.');
+                                  } finally {
+                                    setReplySubmittingId(null);
+                                  }
+                                }}
+                                className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0B192C] text-white font-semibold disabled:opacity-50"
+                              >
+                                {replySubmittingId === rv.id ? 'Envoi...' : 'Publier la réponse'}
+                              </button>
+                            </div>
+                            {replyErrorByReview[rv.id] && (
+                              <p className="text-xs text-rose-700 dark:text-rose-400">
+                                {replyErrorByReview[rv.id]}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Establishment Profile & Confidential Commercial Payout Coordinates */}
           {onSaveProviderProfile && (
             <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
@@ -1856,26 +2346,70 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                 </div>
               </div>
               <form
+                noValidate
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  const errs: Record<string, string> = {};
+                  const bizCheck = sanitizePlainText(editBusinessName, {
+                    fieldLabel: 'Nom commercial',
+                    minLength: 2,
+                    maxLength: 135,
+                    required: true,
+                    example: 'Ex. : Hôtel Lagune Abidjan',
+                  });
+                  if (!bizCheck.valid && bizCheck.error) errs.editBusinessName = bizCheck.error;
+
+                  const descCheck = sanitizePlainText(editDescription, {
+                    fieldLabel: 'Présentation',
+                    minLength: 10,
+                    maxLength: 1400,
+                    required: true,
+                  });
+                  if (!descCheck.valid && descCheck.error) errs.editDescription = descCheck.error;
+
+                  const mailCheck = validateEmailAddress(editContactEmail, true);
+                  if (!mailCheck.valid && mailCheck.error) errs.editContactEmail = mailCheck.error;
+
+                  const phoneCheck = validatePhoneCiOrIntl(editContactPhone, true);
+                  if (!phoneCheck.valid && phoneCheck.error) errs.editContactPhone = phoneCheck.error;
+
+                  const payoutCheck = validatePhoneCiOrIntl(editPayoutNumber, true);
+                  if (!payoutCheck.valid && payoutCheck.error) errs.editPayoutNumber = payoutCheck.error;
+
+                  const rccmCheck = editRegistrationRef.trim()
+                    ? sanitizePlainText(editRegistrationRef, {
+                        fieldLabel: 'RCCM',
+                        maxLength: 80,
+                        required: false,
+                      })
+                    : { valid: true, value: '' };
+                  if (!rccmCheck.valid && rccmCheck.error) errs.editRegistrationRef = rccmCheck.error;
+
+                  setProfileFieldErrors(errs);
+                  if (Object.keys(errs).length > 0) {
+                    onNotify?.('Corrigez les coordonnées signalées avant de sauvegarder.');
+                    return;
+                  }
+
                   setSavingProfile(true);
                   try {
                     await onSaveProviderProfile(
                       {
-                        businessName: editBusinessName.trim(),
+                        businessName: bizCheck.value!,
                         category: editCategory,
                         countryCode: editCountryCode,
                         cityId: editCityId,
-                        description: editDescription.trim(),
+                        description: descCheck.value!,
                       },
                       {
-                        contactEmail: editContactEmail.trim(),
-                        contactPhone: editContactPhone.trim(),
+                        contactEmail: mailCheck.value!,
+                        contactPhone: phoneCheck.value!,
                         payoutChannel: editPayoutChannel.trim(),
-                        payoutNumber: editPayoutNumber.trim(),
-                        registrationRef: editRegistrationRef.trim(),
+                        payoutNumber: payoutCheck.value!,
+                        registrationRef: rccmCheck.value || '',
                       }
                     );
+                    setProfileFieldErrors({});
                   } finally {
                     setSavingProfile(false);
                   }
@@ -1922,46 +2456,66 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={135}
-                    value={editBusinessName}
-                    onChange={(e) => setEditBusinessName(e.target.value)}
-                    placeholder="Nom commercial *"
-                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
-                  />
+                  <div>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={135}
+                      value={editBusinessName}
+                      onChange={(e) => setEditBusinessName(e.target.value)}
+                      placeholder="Nom commercial *"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                    />
+                    {profileFieldErrors.editBusinessName && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{profileFieldErrors.editBusinessName}</p>
+                    )}
+                  </div>
                 </div>
 
-                <textarea
-                  rows={2}
-                  required
-                  minLength={10}
-                  maxLength={1400}
-                  value={editDescription}
-                  onChange={(e) => setEditDescription(e.target.value)}
-                  placeholder="Présentation réelle et vérifiable de vos prestations..."
-                  className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
-                />
+                <div>
+                  <textarea
+                    rows={2}
+                    required
+                    minLength={10}
+                    maxLength={1400}
+                    value={editDescription}
+                    onChange={(e) => setEditDescription(e.target.value)}
+                    placeholder="Présentation réelle et vérifiable de vos prestations..."
+                    className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                  />
+                  {profileFieldErrors.editDescription && (
+                    <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{profileFieldErrors.editDescription}</p>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <input
-                    type="email"
-                    required
-                    value={editContactEmail}
-                    onChange={(e) => setEditContactEmail(e.target.value)}
-                    placeholder="E-mail pro *"
-                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
-                  />
-                  <input
-                    type="tel"
-                    required
-                    value={editContactPhone}
-                    onChange={(e) => setEditContactPhone(e.target.value)}
-                    placeholder="WhatsApp pro *"
-                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
-                  />
+                  <div>
+                    <input
+                      type="email"
+                      required
+                      value={editContactEmail}
+                      onChange={(e) => setEditContactEmail(e.target.value)}
+                      placeholder="E-mail pro *"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                    />
+                    {profileFieldErrors.editContactEmail && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{profileFieldErrors.editContactEmail}</p>
+                    )}
+                  </div>
+                  <div>
+                    <input
+                      type="tel"
+                      required
+                      value={editContactPhone}
+                      onChange={(e) => setEditContactPhone(e.target.value)}
+                      placeholder="WhatsApp pro (+225 ...) *"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
+                    />
+                    {profileFieldErrors.editContactPhone && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{profileFieldErrors.editContactPhone}</p>
+                    )}
+                  </div>
                   <select
                     value={editPayoutChannel}
                     onChange={(e) => setEditPayoutChannel(e.target.value)}
@@ -1971,20 +2525,30 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
                     <option value="Orange Money">Orange Money</option>
                     <option value="MTN">MTN Mobile Money</option>
                   </select>
-                  <input
-                    type="tel"
-                    value={editPayoutNumber}
-                    onChange={(e) => setEditPayoutNumber(e.target.value)}
-                    placeholder="Numéro de réception confidentiel *"
-                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
-                  />
-                  <input
-                    type="text"
-                    value={editRegistrationRef}
-                    onChange={(e) => setEditRegistrationRef(e.target.value)}
-                    placeholder="RCCM (facultatif)"
-                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
-                  />
+                  <div>
+                    <input
+                      type="tel"
+                      value={editPayoutNumber}
+                      onChange={(e) => setEditPayoutNumber(e.target.value)}
+                      placeholder="Numéro de réception confidentiel (+225 ...) *"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
+                    />
+                    {profileFieldErrors.editPayoutNumber && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{profileFieldErrors.editPayoutNumber}</p>
+                    )}
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={editRegistrationRef}
+                      onChange={(e) => setEditRegistrationRef(e.target.value)}
+                      placeholder="RCCM (facultatif)"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
+                    />
+                    {profileFieldErrors.editRegistrationRef && (
+                      <p className="text-xs text-rose-700 dark:text-rose-400 mt-1">{profileFieldErrors.editRegistrationRef}</p>
+                    )}
+                  </div>
                 </div>
 
                 <button

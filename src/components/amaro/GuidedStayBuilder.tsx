@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -43,17 +43,40 @@ import {
 } from '../../data/lightCountriesRegistry';
 import { TRANSLATIONS } from '../../i18n/translations';
 import {
-  calculateCircuitAFee,
+  CLIENT_TAXES_AND_FEES_LABEL,
   convertCurrencyIndicative,
 } from '../../lib/offerEngine';
 import {
   cleanClientSettingValue,
   isConfiguredSettingValue,
 } from '../../data/amaroGovernanceDefaults';
-import { isDateCoveredByTransport } from '../../lib/scheduleSlotHelper';
+import { getBlockingTransportForDate } from '../../lib/scheduleSlotHelper';
+import {
+  addDaysIso,
+  getDefaultStayDates,
+  getTodayIso,
+  sanitizePlainText,
+  toSafeExternalUrl,
+  validateFlightTimesCoherence,
+  validateStayDates,
+  validateTravelersBreakdown,
+} from '../../lib/formValidation';
 import { NumericField } from './NumericField';
 
 export const GUEST_GUIDED_DRAFT_KEY = 'amaro_guided_journey_draft_v1';
+
+export function getGuestGuidedDraftKey(uid?: string | null): string {
+  const clean = typeof uid === 'string' && uid.trim() ? uid.trim() : 'guest';
+  return `amaro_guided_journey_draft_v2_${clean}`;
+}
+
+export function getGuidedMetaStorageKey(
+  uid: string | null | undefined,
+  folderId: string
+): string {
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : 'guest';
+  return `amaro_guided_meta_v2_${cleanUid}_${folderId}`;
+}
 
 export type GuidedStepNumber = 1 | 2 | 3 | 4 | 5;
 
@@ -74,6 +97,8 @@ export interface GuestGuidedStayDraft {
   departureTime: string;
   departureAirport: string;
   travelersCount: number;
+  adultsCount: number;
+  childrenCount: number;
   luggageCount: number;
   needAirportTransfer: boolean;
   dayCities: Record<string, string>;
@@ -86,6 +111,8 @@ export interface GuidedStayMeta {
   arrivalAirport: string;
   departureTime: string;
   departureAirport: string;
+  adultsCount?: number;
+  childrenCount?: number;
   luggageCount: number;
   needAirportTransfer: boolean;
   dayCities: Record<string, string>;
@@ -99,8 +126,7 @@ export function createDefaultGuestGuidedDraft(countryCode = 'CI'): GuestGuidedSt
     snapshot.find((c) => c.code === 'CI') ||
     snapshot[0];
   const defaultCity = country.cities[0]?.id || 'abidjan';
-  const start = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
-  const end = new Date(Date.now() + 12 * 86_400_000).toISOString().slice(0, 10);
+  const { arrivalDate: start, departureDate: end } = getDefaultStayDates(1, 5);
   return {
     countryCode: country.code,
     title: `Mon Séjour — ${country.nameFr}`,
@@ -118,6 +144,8 @@ export function createDefaultGuestGuidedDraft(countryCode = 'CI'): GuestGuidedSt
         ? 'ABJ — Aéroport International Félix-Houphouët-Boigny (Abidjan)'
         : `Aéroport international (${country.nameFr})`,
     travelersCount: 2,
+    adultsCount: 2,
+    childrenCount: 0,
     luggageCount: 2,
     needAirportTransfer: true,
     dayCities: {},
@@ -140,6 +168,7 @@ interface GuidedStayBuilderProps {
   countryCode: string;
   countrySetting?: SystemSettingDoc | null;
   isSignedIn: boolean;
+  authUserUid?: string | null;
   onRequireSignIn: () => void;
   activeFolder: JourneyFolderDoc | null;
   items: JourneyItemDoc[];
@@ -171,7 +200,12 @@ interface GuidedStayBuilderProps {
     endDate: string;
     primaryCityId: string;
     travelersCount: number;
+    adultsCount?: number;
+    childrenCount?: number;
+    arrivalFlightTime?: string;
+    returnFlightTime?: string;
   }) => Promise<void>;
+  onConfirmFolderRecap?: (folderId: string) => Promise<{ ok: boolean; error?: string }>;
   onSubmitPlannedItems?: (items: JourneyItemDoc[]) => Promise<void>;
   onOpenReservationsTab?: () => void;
   onOpenJournalTab?: () => void;
@@ -179,6 +213,14 @@ interface GuidedStayBuilderProps {
   dossierFeeSection?: React.ReactNode;
   forcedStepRequest?: { step: GuidedStepNumber; nonce: number } | null;
   lastValidatedStage?: { category: ServiceCategory; nonce: number } | null;
+  onRequestConciergeInterpreter?: (payload: {
+    requestType: 'custom_interpreter' | 'interpreter_change';
+    language?: string;
+    date?: string;
+    cityId?: string;
+    reason?: string;
+    reservationId?: string;
+  }) => Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }>;
 }
 
 const CITY_AIRPORT_TRANSFER_MINUTES: Record<string, { label: string; minutes: number }> = {
@@ -286,6 +328,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
   countryCode,
   countrySetting,
   isSignedIn,
+  authUserUid = null,
   onRequireSignIn,
   activeFolder,
   items,
@@ -299,6 +342,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
   onDeleteItem,
   onUpdateItem,
   onUpdateFolderDatesOrCity,
+  onConfirmFolderRecap,
   onSubmitPlannedItems,
   onOpenReservationsTab,
   onOpenJournalTab,
@@ -306,6 +350,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
   dossierFeeSection,
   forcedStepRequest = null,
   lastValidatedStage = null,
+  onRequestConciergeInterpreter,
 }) => {
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
   const countriesRegistry = useCountriesRegistry(activeFolder?.countryCode || countryCode);
@@ -314,23 +359,48 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     countriesRegistry.find((c) => c.code === 'CI') ||
     countriesRegistry[0];
 
-  const metaStorageKey = activeFolder ? `amaro_guided_meta_${activeFolder.id}` : null;
-  const [signedMeta, setSignedMeta] = useState<GuidedStayMeta>(() => {
-    if (metaStorageKey) {
+  const defaultMetaFromDraft = (): GuidedStayMeta => ({
+    arrivalTime: guestDraft.arrivalTime || '14:30',
+    arrivalAirport: guestDraft.arrivalAirport,
+    departureTime: guestDraft.departureTime || '18:30',
+    departureAirport: guestDraft.departureAirport,
+    adultsCount: guestDraft.adultsCount ?? Math.max(1, guestDraft.travelersCount || 2),
+    childrenCount: guestDraft.childrenCount ?? 0,
+    luggageCount: guestDraft.luggageCount ?? 2,
+    needAirportTransfer: guestDraft.needAirportTransfer !== false,
+    dayCities: guestDraft.dayCities || {},
+    currentStep: 1,
+  });
+
+  const metaStorageKey =
+    authUserUid && activeFolder
+      ? getGuidedMetaStorageKey(authUserUid, activeFolder.id)
+      : null;
+
+  const readMetaFromKey = (key: string | null): GuidedStayMeta => {
+    if (key) {
       try {
-        const raw = localStorage.getItem(metaStorageKey);
+        const raw = localStorage.getItem(key);
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<GuidedStayMeta>;
           return {
-            arrivalTime: parsed.arrivalTime || '14:30',
+            arrivalTime: parsed.arrivalTime || activeFolder?.arrivalFlightTime || '14:30',
             arrivalAirport:
               parsed.arrivalAirport ||
               'ABJ — Aéroport International Félix-Houphouët-Boigny (Abidjan)',
-            departureTime: parsed.departureTime || '18:30',
+            departureTime: parsed.departureTime || activeFolder?.returnFlightTime || '18:30',
             departureAirport:
               parsed.departureAirport ||
               'ABJ — Aéroport International Félix-Houphouët-Boigny (Abidjan)',
-            luggageCount: Number(parsed.luggageCount || 2),
+            adultsCount:
+              typeof parsed.adultsCount === 'number'
+                ? parsed.adultsCount
+                : activeFolder?.adultsCount ?? Math.max(1, activeFolder?.travelersCount || 2),
+            childrenCount:
+              typeof parsed.childrenCount === 'number'
+                ? parsed.childrenCount
+                : activeFolder?.childrenCount ?? 0,
+            luggageCount: Number(parsed.luggageCount ?? 2),
             needAirportTransfer: parsed.needAirportTransfer !== false,
             dayCities: parsed.dayCities || {},
             currentStep: (parsed.currentStep as GuidedStepNumber) || 1,
@@ -341,16 +411,32 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       }
     }
     return {
-      arrivalTime: guestDraft.arrivalTime || '14:30',
-      arrivalAirport: guestDraft.arrivalAirport,
-      departureTime: guestDraft.departureTime || '18:30',
-      departureAirport: guestDraft.departureAirport,
-      luggageCount: guestDraft.luggageCount || 2,
-      needAirportTransfer: guestDraft.needAirportTransfer,
-      dayCities: guestDraft.dayCities || {},
-      currentStep: guestDraft.currentStep || 1,
+      arrivalTime: activeFolder?.arrivalFlightTime || '14:30',
+      arrivalAirport: 'ABJ — Aéroport International Félix-Houphouët-Boigny (Abidjan)',
+      departureTime: activeFolder?.returnFlightTime || '18:30',
+      departureAirport: 'ABJ — Aéroport International Félix-Houphouët-Boigny (Abidjan)',
+      adultsCount: activeFolder?.adultsCount ?? Math.max(1, activeFolder?.travelersCount || 2),
+      childrenCount: activeFolder?.childrenCount ?? 0,
+      luggageCount: 2,
+      needAirportTransfer: true,
+      dayCities: {},
+      currentStep: 1,
     };
-  });
+  };
+
+  const [signedMeta, setSignedMeta] = useState<GuidedStayMeta>(() =>
+    metaStorageKey ? readMetaFromKey(metaStorageKey) : defaultMetaFromDraft()
+  );
+
+  // Strict account/folder isolation: reset guided meta whenever account UID or folder changes
+  useEffect(() => {
+    if (authUserUid && activeFolder) {
+      setSignedMeta(readMetaFromKey(getGuidedMetaStorageKey(authUserUid, activeFolder.id)));
+    } else {
+      setSignedMeta(defaultMetaFromDraft());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUserUid, activeFolder?.id]);
 
   const updateMeta = (patch: Partial<GuidedStayMeta>) => {
     if (isSignedIn && activeFolder) {
@@ -373,13 +459,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     }
   };
 
+  const [stepGateError, setStepGateError] = useState<string>('');
+  const [confirmingRecap, setConfirmingRecap] = useState<boolean>(false);
+  const [recapConfirmError, setRecapConfirmError] = useState<string>('');
+
   const currentStep: GuidedStepNumber = isSignedIn
     ? signedMeta.currentStep
     : guestDraft.currentStep;
-
-  const setStep = (step: GuidedStepNumber) => {
-    updateMeta({ currentStep: step });
-  };
 
   useEffect(() => {
     if (forcedStepRequest && forcedStepRequest.nonce > 0) {
@@ -387,13 +473,35 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     }
   }, [forcedStepRequest?.nonce]);
 
+  const skipTopScrollRef = useRef(false);
+
   useEffect(() => {
+    if (skipTopScrollRef.current) {
+      skipTopScrollRef.current = false;
+      return;
+    }
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, [currentStep]);
 
   const [translationLang, setTranslationLang] = useState<string>('Anglais');
   const [translationScope, setTranslationScope] = useState<'full_stay' | 'specific_days'>('full_stay');
   const [dismissedStageNonce, setDismissedStageNonce] = useState<number>(0);
+  const [showCustomInterpreterForm, setShowCustomInterpreterForm] = useState<boolean>(false);
+  const [customInterpreterNote, setCustomInterpreterNote] = useState<string>('');
+  const [customInterpreterBusy, setCustomInterpreterBusy] = useState<boolean>(false);
+  const [customInterpreterFeedback, setCustomInterpreterFeedback] = useState<{
+    ok: boolean;
+    message: string;
+    whatsappUrl?: string | null;
+  } | null>(null);
+  const [showChangeInterpreterForm, setShowChangeInterpreterForm] = useState<boolean>(false);
+  const [changeInterpreterNote, setChangeInterpreterNote] = useState<string>('');
+  const [changeInterpreterBusy, setChangeInterpreterBusy] = useState<boolean>(false);
+  const [changeInterpreterFeedback, setChangeInterpreterFeedback] = useState<{
+    ok: boolean;
+    message: string;
+    whatsappUrl?: string | null;
+  } | null>(null);
 
   // Unified stay properties (works identically for signed-in folder & guest draft)
   const [signedStartDate, setSignedStartDate] = useState<string>(
@@ -408,62 +516,178 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
   const [signedTravelers, setSignedTravelers] = useState<number>(
     activeFolder?.travelersCount || guestDraft.travelersCount || 2
   );
+  const [signedAdults, setSignedAdults] = useState<number>(
+    activeFolder?.adultsCount ?? Math.max(1, activeFolder?.travelersCount || guestDraft.adultsCount || 2)
+  );
+  const [signedChildren, setSignedChildren] = useState<number>(
+    activeFolder?.childrenCount ?? guestDraft.childrenCount ?? 0
+  );
 
   useEffect(() => {
-    if (!activeFolder) return;
+    if (!activeFolder) {
+      setSignedStartDate(guestDraft.arrivalDate);
+      setSignedEndDate(guestDraft.departureDate);
+      setSignedCityId(guestDraft.lodgingCityId || country.cities[0]?.id || 'abidjan');
+      setSignedTravelers(guestDraft.travelersCount || 2);
+      setSignedAdults(guestDraft.adultsCount ?? Math.max(1, guestDraft.travelersCount || 2));
+      setSignedChildren(guestDraft.childrenCount ?? 0);
+      return;
+    }
     setSignedStartDate(activeFolder.startDate);
     setSignedEndDate(activeFolder.endDate);
     setSignedCityId(activeFolder.primaryCityId);
     setSignedTravelers(activeFolder.travelersCount);
+    setSignedAdults(activeFolder.adultsCount ?? Math.max(1, activeFolder.travelersCount));
+    setSignedChildren(activeFolder.childrenCount ?? 0);
   }, [
     activeFolder?.id,
     activeFolder?.startDate,
     activeFolder?.endDate,
     activeFolder?.primaryCityId,
     activeFolder?.travelersCount,
+    activeFolder?.adultsCount,
+    activeFolder?.childrenCount,
   ]);
 
-  const arrivalDate = isSignedIn
-    ? signedStartDate || activeFolder?.startDate || guestDraft.arrivalDate
-    : guestDraft.arrivalDate;
-  const departureDate = isSignedIn
-    ? signedEndDate || activeFolder?.endDate || guestDraft.departureDate
-    : guestDraft.departureDate;
-  const lodgingCityId = isSignedIn
-    ? signedCityId || activeFolder?.primaryCityId || guestDraft.lodgingCityId
-    : guestDraft.lodgingCityId;
-  const travelersCount = isSignedIn
-    ? signedTravelers || activeFolder?.travelersCount || guestDraft.travelersCount
-    : guestDraft.travelersCount;
+  const arrivalDate = isSignedIn && activeFolder ? signedStartDate : guestDraft.arrivalDate;
+  const departureDate = isSignedIn && activeFolder ? signedEndDate : guestDraft.departureDate;
+  const lodgingCityId = isSignedIn && activeFolder ? signedCityId : guestDraft.lodgingCityId;
+  const travelersCount = isSignedIn && activeFolder ? signedTravelers : guestDraft.travelersCount;
+  const adultsCount = isSignedIn && activeFolder ? signedAdults : (guestDraft.adultsCount ?? Math.max(1, guestDraft.travelersCount || 2));
+  const childrenCount = isSignedIn && activeFolder ? signedChildren : (guestDraft.childrenCount ?? 0);
 
-  const arrivalTime = isSignedIn ? signedMeta.arrivalTime : guestDraft.arrivalTime;
-  const arrivalAirport = isSignedIn ? signedMeta.arrivalAirport : guestDraft.arrivalAirport;
-  const departureTime = isSignedIn ? signedMeta.departureTime : guestDraft.departureTime;
-  const departureAirport = isSignedIn ? signedMeta.departureAirport : guestDraft.departureAirport;
-  const luggageCount = isSignedIn ? signedMeta.luggageCount : guestDraft.luggageCount;
-  const dayCities = isSignedIn ? signedMeta.dayCities : guestDraft.dayCities;
+  const arrivalTime = isSignedIn && activeFolder ? signedMeta.arrivalTime : guestDraft.arrivalTime;
+  const arrivalAirport = isSignedIn && activeFolder ? signedMeta.arrivalAirport : guestDraft.arrivalAirport;
+  const departureTime = isSignedIn && activeFolder ? signedMeta.departureTime : guestDraft.departureTime;
+  const departureAirport = isSignedIn && activeFolder ? signedMeta.departureAirport : guestDraft.departureAirport;
+  const luggageCount = isSignedIn && activeFolder ? signedMeta.luggageCount : guestDraft.luggageCount;
+  const dayCities = isSignedIn && activeFolder ? signedMeta.dayCities : guestDraft.dayCities;
+
+  const minAllowedIso = useMemo(
+    () => addDaysIso(getTodayIso(), Math.max(0, Number(countrySetting?.minBookingAdvanceDays ?? 1))),
+    [countrySetting?.minBookingAdvanceDays]
+  );
+
+  const stayDatesValidation = useMemo(
+    () =>
+      validateStayDates({
+        arrivalDate,
+        departureDate,
+        minAdvanceDays: countrySetting?.minBookingAdvanceDays,
+        maxStayNights: countrySetting?.maxStayNights,
+      }),
+    [arrivalDate, departureDate, countrySetting?.minBookingAdvanceDays, countrySetting?.maxStayNights]
+  );
+
+  const flightTimesValidation = useMemo(
+    () =>
+      validateFlightTimesCoherence({
+        arrivalDate,
+        arrivalTime,
+        departureDate,
+        departureTime,
+      }),
+    [arrivalDate, arrivalTime, departureDate, departureTime]
+  );
+
+  const travelersValidation = useMemo(
+    () =>
+      validateTravelersBreakdown({
+        travelersCount,
+        adultsCount,
+        childrenCount,
+        maxTravelers: countrySetting?.maxTravelersPerFolder,
+      }),
+    [travelersCount, adultsCount, childrenCount, countrySetting?.maxTravelersPerFolder]
+  );
+
+  const arrivalAirportValidation = useMemo(
+    () =>
+      sanitizePlainText(arrivalAirport, {
+        fieldLabel: 'Aéroport ou point d’entrée',
+        required: true,
+        minLength: 3,
+        maxLength: 140,
+      }),
+    [arrivalAirport]
+  );
+
+  const departureAirportValidation = useMemo(
+    () =>
+      sanitizePlainText(departureAirport, {
+        fieldLabel: 'Aéroport de départ',
+        required: true,
+        minLength: 3,
+        maxLength: 140,
+      }),
+    [departureAirport]
+  );
+
+  const isStep1Coherent = Boolean(
+    stayDatesValidation.valid &&
+      flightTimesValidation.valid &&
+      travelersValidation.valid &&
+      arrivalAirportValidation.valid &&
+      departureAirportValidation.valid
+  );
+
+  const step1ErrorSummary =
+    stayDatesValidation.errors.arrivalDate ||
+    stayDatesValidation.errors.departureDate ||
+    flightTimesValidation.errors.arrivalTime ||
+    flightTimesValidation.errors.departureTime ||
+    travelersValidation.errors.travelersCount ||
+    travelersValidation.errors.adultsCount ||
+    travelersValidation.errors.childrenCount ||
+    arrivalAirportValidation.error ||
+    departureAirportValidation.error ||
+    '';
 
   const updateStayField = (patch: {
     arrivalDate?: string;
     departureDate?: string;
     lodgingCityId?: string;
     travelersCount?: number;
+    adultsCount?: number;
+    childrenCount?: number;
   }) => {
-    if (isSignedIn) {
+    setStepGateError('');
+    if (isSignedIn && activeFolder) {
       const nextStart = patch.arrivalDate ?? signedStartDate;
       const nextEnd = patch.departureDate ?? signedEndDate;
       const nextCity = patch.lodgingCityId ?? signedCityId;
       const nextTravelers = patch.travelersCount ?? signedTravelers;
+      const nextAdults = patch.adultsCount ?? signedAdults;
+      const nextChildren = patch.childrenCount ?? signedChildren;
       if (patch.arrivalDate !== undefined) setSignedStartDate(patch.arrivalDate);
       if (patch.departureDate !== undefined) setSignedEndDate(patch.departureDate);
       if (patch.lodgingCityId !== undefined) setSignedCityId(patch.lodgingCityId);
       if (patch.travelersCount !== undefined) setSignedTravelers(patch.travelersCount);
-      if (onUpdateFolderDatesOrCity && activeFolder) {
+      if (patch.adultsCount !== undefined) setSignedAdults(patch.adultsCount);
+      if (patch.childrenCount !== undefined) setSignedChildren(patch.childrenCount);
+
+      const dCheck = validateStayDates({
+        arrivalDate: nextStart,
+        departureDate: nextEnd,
+        minAdvanceDays: countrySetting?.minBookingAdvanceDays,
+        maxStayNights: countrySetting?.maxStayNights,
+      });
+      const tCheck = validateTravelersBreakdown({
+        travelersCount: nextTravelers,
+        adultsCount: nextAdults,
+        childrenCount: nextChildren,
+        maxTravelers: countrySetting?.maxTravelersPerFolder,
+      });
+      if (onUpdateFolderDatesOrCity && dCheck.valid && tCheck.valid) {
         void onUpdateFolderDatesOrCity({
           startDate: nextStart,
-          endDate: nextEnd >= nextStart ? nextEnd : nextStart,
+          endDate: nextEnd,
           primaryCityId: nextCity,
-          travelersCount: Math.max(1, Math.round(nextTravelers || 1)),
+          travelersCount: nextTravelers,
+          adultsCount: nextAdults,
+          childrenCount: nextChildren,
+          arrivalFlightTime: arrivalTime,
+          returnFlightTime: departureTime,
         });
       }
     } else {
@@ -553,10 +777,39 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
 
   const isFolderPaid = useMemo(() => {
     if (!activeFolder) return false;
-    return clientReservations.some(
-      (r) => r.folderId === activeFolder.id && r.paymentStatus === 'succeeded'
+    return (
+      activeFolder.status === 'paid' ||
+      activeFolder.status === 'active' ||
+      clientReservations.some(
+        (r) => r.folderId === activeFolder.id && r.paymentStatus === 'succeeded'
+      )
     );
   }, [activeFolder, clientReservations]);
+
+  const isFolderReadOnly = useMemo(() => {
+    if (isFolderPaid) return true;
+    return ['completed', 'archived', 'abandoned', 'expired'].includes(
+      activeFolder?.status || ''
+    );
+  }, [isFolderPaid, activeFolder?.status]);
+
+  const activeTranslationReservation = useMemo(() => {
+    return (
+      clientReservations.find(
+        (r) =>
+          (!activeFolder || r.folderId === activeFolder.id) &&
+          r.category === 'translation' &&
+          !['cancelled', 'refunded', 'rejected'].includes(r.status)
+      ) || null
+    );
+  }, [clientReservations, activeFolder]);
+
+  const hasTranslationSelected = useMemo(
+    () =>
+      Boolean(activeTranslationReservation) ||
+      sortedItems.some((it) => it.category === 'translation'),
+    [activeTranslationReservation, sortedItems]
+  );
 
   const matchingTranslationCount = useMemo(() => {
     const langLower = translationLang.toLowerCase();
@@ -567,7 +820,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
         c.status === 'published' &&
         (!c.languagesSpoken ||
           c.languagesSpoken.length === 0 ||
-          c.languagesSpoken.some((l) => l.toLowerCase().includes(langLower)))
+          c.languagesSpoken.some((l) => {
+            const v = l.toLowerCase();
+            if (langLower.includes('mandarin') || langLower.includes('chinois')) {
+              return v.includes('mandarin') || v.includes('chinois');
+            }
+            return v.includes(langLower);
+          }))
     ).length;
   }, [catalogue, country.code, translationLang]);
 
@@ -587,6 +846,25 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       { key: 'services' as const, label: 'Services', done: hasServices },
     ];
   }, [sortedItems]);
+
+  const setStep = (step: GuidedStepNumber) => {
+    if (step > 1 && !isStep1Coherent) {
+      setStepGateError(
+        step1ErrorSummary ||
+          'Corrigez les informations d’arrivée (dates, heures ou voyageurs) avant de passer à l’étape suivante.'
+      );
+      return;
+    }
+    if (step === 5 && lodgingItems.length === 0) {
+      setStepGateError(
+        'Ajoutez au moins un hébergement à l’étape 2 avant d’accéder au récapitulatif et au paiement.'
+      );
+      updateMeta({ currentStep: 2 });
+      return;
+    }
+    setStepGateError('');
+    updateMeta({ currentStep: step });
+  };
 
   const lastValidatedBanner = useMemo(() => {
     if (!lastValidatedStage || lastValidatedStage.nonce <= dismissedStageNonce) return null;
@@ -623,7 +901,15 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       return {
         validatedText: 'Restauration validée',
         nextLabel: 'Étape suivante : services complémentaires',
-        onNext: () => setStep(3),
+        onNext: () => {
+          skipTopScrollRef.current = true;
+          setStep(3);
+          requestAnimationFrame(() => {
+            document
+              .getElementById('complementary-services-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+        },
       };
     }
     return {
@@ -633,6 +919,8 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     };
   }, [lastValidatedStage, dismissedStageNonce, lodgingCityId, arrivalDate, onOpenExplorer]);
 
+  const folderRefLabel = activeFolder?.id ? ` [Réf. dossier : ${activeFolder.id}]` : '';
+
   const supportWhatsAppUrl = useMemo(() => {
     const raw = cleanClientSettingValue(
       countrySetting?.amaroWhatsappNumber || countrySetting?.supportWhatsappNumber || ''
@@ -641,16 +929,16 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     const digits = raw.replace(/\D/g, '');
     if (digits.length < 8) return null;
     const msg = encodeURIComponent(
-      `Bonjour AMARO, j'ai besoin d'aide pour mon dossier (${activeFolder?.title || country.nameFr}).`
+      `Bonjour AMARO, j'ai besoin d'aide pour mon dossier (${activeFolder?.title || country.nameFr}${folderRefLabel}).`
     );
     return `https://wa.me/${digits}?text=${msg}`;
-  }, [countrySetting?.amaroWhatsappNumber, countrySetting?.supportWhatsappNumber, activeFolder?.title, country.nameFr]);
+  }, [countrySetting?.amaroWhatsappNumber, countrySetting?.supportWhatsappNumber, activeFolder?.title, country.nameFr, folderRefLabel]);
 
   const supportEmailHref = useMemo(() => {
     const raw = cleanClientSettingValue(countrySetting?.legalContact || '');
     if (!isConfiguredSettingValue(raw) || !raw.includes('@')) return null;
-    return `mailto:${raw}?subject=${encodeURIComponent(`Aide dossier AMARO (${activeFolder?.title || country.nameFr})`)}`;
-  }, [countrySetting?.legalContact, activeFolder?.title, country.nameFr]);
+    return `mailto:${raw}?subject=${encodeURIComponent(`Aide dossier AMARO (${activeFolder?.title || country.nameFr}${folderRefLabel})`)}`;
+  }, [countrySetting?.legalContact, activeFolder?.title, country.nameFr, folderRefLabel]);
 
   // Step 3 inline item edit
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -667,10 +955,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
 
     let hotelXof = 0;
     let transportXof = 0;
-    let restaurantCautionXof = 0;
-    let guideDepositXof = 0;
-    let guideOnSiteXof = 0;
-    let amaroFeesXof = 0;
+    let visitOnSiteXof = 0;
     let hasPriceToVerify = false;
 
     const folderRes = activeFolder
@@ -685,30 +970,17 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       folderRes.map((r) => `${r.serviceId}::${r.scheduledDate}`)
     );
 
-    // 1. Add real reservations
+    // 1. Add real reservations (Online: transport + hébergement only; restaurant/visits: on-site)
     for (const r of folderRes) {
-      const isCircuitB = r.circuitType === 'circuit_b_partner';
       const provXof = Math.round(
         convertCurrencyIndicative(r.providerPrice || 0, r.currency || 'XOF', 'XOF', rates)
       );
-      const feeXof =
-        r.amaroFee !== undefined
-          ? Math.round(convertCurrencyIndicative(r.amaroFee, r.currency || 'XOF', 'XOF', rates))
-          : isCircuitB
-          ? 0
-          : calculateCircuitAFee(provXof);
-      amaroFeesXof += feeXof;
       if (r.hasPriceToVerify) hasPriceToVerify = true;
 
       if (r.category === 'transport') transportXof += provXof;
-      else if (r.category === 'restaurant') {
-        if (provXof > 0) restaurantCautionXof += provXof;
-        else restaurantCautionXof += r.restaurantCautionXof || 5000;
-      } else if (r.category === 'site' || r.category === 'translation') {
-        guideDepositXof += Math.round(provXof * 0.3);
-        guideOnSiteXof += Math.round(provXof * 0.7);
-      } else {
-        hotelXof += provXof;
+      else if (r.category === 'accommodation') hotelXof += provXof;
+      else if (r.category === 'site' || r.category === 'translation') {
+        visitOnSiteXof += provXof;
       }
     }
 
@@ -722,41 +994,25 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       const provXof = Math.round(
         convertCurrencyIndicative(it.estimatedCost || 0, it.currency || 'XOF', 'XOF', rates)
       );
-      const feeXof = provXof > 0 ? calculateCircuitAFee(provXof) : 0;
-      amaroFeesXof += feeXof;
 
       if (it.category === 'transport') transportXof += provXof;
-      else if (it.category === 'restaurant') {
-        restaurantCautionXof += provXof > 0 ? provXof : 5000;
-      } else if (it.category === 'site' || it.category === 'translation') {
-        guideDepositXof += Math.round(provXof * 0.3);
-        guideOnSiteXof += Math.round(provXof * 0.7);
-      } else {
-        hotelXof += provXof;
+      else if (it.category === 'accommodation') hotelXof += provXof;
+      else if (it.category === 'site' || it.category === 'translation') {
+        visitOnSiteXof += provXof;
       }
     }
 
     const feeAlreadyValidated = effectiveFeeStatus === 'validated';
     const dossierFeeToPayXof = feeAlreadyValidated ? 0 : dossierFeeAmountXof;
 
-    const payNowXof =
-      hotelXof +
-      transportXof +
-      restaurantCautionXof +
-      guideDepositXof +
-      amaroFeesXof +
-      dossierFeeToPayXof;
-
-    const payOnSiteXof = guideOnSiteXof;
+    const payNowXof = hotelXof + transportXof + dossierFeeToPayXof;
+    const payOnSiteXof = visitOnSiteXof;
 
     return {
       targetCur,
       hotel: convertCurrencyIndicative(hotelXof, 'XOF', targetCur, rates),
       transport: convertCurrencyIndicative(transportXof, 'XOF', targetCur, rates),
-      restaurantCaution: convertCurrencyIndicative(restaurantCautionXof, 'XOF', targetCur, rates),
-      guideDeposit: convertCurrencyIndicative(guideDepositXof, 'XOF', targetCur, rates),
-      guideOnSite: convertCurrencyIndicative(guideOnSiteXof, 'XOF', targetCur, rates),
-      amaroFees: convertCurrencyIndicative(amaroFeesXof, 'XOF', targetCur, rates),
+      visitOnSite: convertCurrencyIndicative(visitOnSiteXof, 'XOF', targetCur, rates),
       dossierFeeToPay: convertCurrencyIndicative(dossierFeeToPayXof, 'XOF', targetCur, rates),
       feeAlreadyValidated,
       payNowTotal: convertCurrencyIndicative(payNowXof, 'XOF', targetCur, rates),
@@ -879,38 +1135,40 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {onUpdateItem && (
+          {!isFolderReadOnly && (
+            <div className="flex items-center gap-1 shrink-0">
+              {onUpdateItem && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isEditing) {
+                      setEditingItemId(null);
+                    } else {
+                      setEditingItemId(it.id);
+                      setEditDate(it.date);
+                      setEditTime(it.startTime);
+                      setEditNotes(it.notes || '');
+                    }
+                  }}
+                  className="min-h-[40px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isEditing ? 'Fermer' : 'Décaler'}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  if (isEditing) {
-                    setEditingItemId(null);
-                  } else {
-                    setEditingItemId(it.id);
-                    setEditDate(it.date);
-                    setEditTime(it.startTime);
-                    setEditNotes(it.notes || '');
-                  }
-                }}
-                className="min-h-[40px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg"
+                onClick={() => void onDeleteItem(it.id)}
+                aria-label="Retirer de mon séjour"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg"
               >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{isEditing ? 'Fermer' : 'Décaler'}</span>
+                <Trash2 className="w-4 h-4" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void onDeleteItem(it.id)}
-              aria-label="Retirer de mon séjour"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
-        {isEditing && onUpdateItem && (
+        {!isFolderReadOnly && isEditing && onUpdateItem && (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -972,20 +1230,27 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              onOpenExplorer(globalAddContext.cityId, globalAddContext.category, undefined, {
-                date: globalAddContext.date,
-                targetStep: currentStep,
-                targetDayLabel: globalAddContext.label,
-              })
-            }
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl transition-colors shadow-xs"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Ajouter une prestation</span>
-          </button>
+          {isFolderReadOnly ? (
+            <span className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700">
+              <Lock className="w-4 h-4 text-emerald-600" />
+              <span>Dossier payé / clôturé — lecture seule</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenExplorer(globalAddContext.cityId, globalAddContext.category, undefined, {
+                  date: globalAddContext.date,
+                  targetStep: currentStep,
+                  targetDayLabel: globalAddContext.label,
+                })
+              }
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl transition-colors shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Ajouter une prestation</span>
+            </button>
+          )}
         </div>
 
         {/* 5-Step Chronological Stepper */}
@@ -1028,6 +1293,16 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             </span>
           ))}
         </div>
+
+        {stepGateError && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+            <span>{stepGateError}</span>
+          </div>
+        )}
       </div>
 
       {/* A2: Auto-Return Validated Stage Banner with Next Chronological Action */}
@@ -1089,23 +1364,53 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="date"
+                disabled={isFolderReadOnly}
+                min={minAllowedIso}
                 value={arrivalDate}
                 onChange={(e) => {
                   const next = e.target.value;
                   const patch: { arrivalDate: string; departureDate?: string } = {
                     arrivalDate: next,
                   };
-                  if (departureDate <= next) {
-                    patch.departureDate = new Date(
-                      Date.parse(`${next}T00:00:00Z`) + 3 * 86_400_000
-                    )
-                      .toISOString()
-                      .slice(0, 10);
+                  if (next && (!departureDate || departureDate <= next)) {
+                    patch.departureDate = addDaysIso(next, 3);
                   }
                   updateStayField(patch);
                 }}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  stayDatesValidation.errors.arrivalDate
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {stayDatesValidation.errors.arrivalDate && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {stayDatesValidation.errors.arrivalDate}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Date de départ prévue
+              </label>
+              <input
+                type="date"
+                disabled={isFolderReadOnly}
+                min={arrivalDate ? addDaysIso(arrivalDate, 1) : minAllowedIso}
+                value={departureDate}
+                onChange={(e) => updateStayField({ departureDate: e.target.value })}
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  stayDatesValidation.errors.departureDate
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
+              />
+              {stayDatesValidation.errors.departureDate && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {stayDatesValidation.errors.departureDate}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1114,10 +1419,20 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="time"
+                disabled={isFolderReadOnly}
                 value={arrivalTime}
                 onChange={(e) => updateMeta({ arrivalTime: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  flightTimesValidation.errors.arrivalTime
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {flightTimesValidation.errors.arrivalTime && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {flightTimesValidation.errors.arrivalTime}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1125,9 +1440,10 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 Ville d’hébergement à l’arrivée
               </label>
               <select
+                disabled={isFolderReadOnly}
                 value={lodgingCityId}
                 onChange={(e) => updateStayField({ lodgingCityId: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               >
                 {country.cities.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1143,26 +1459,83 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="text"
+                maxLength={140}
+                disabled={isFolderReadOnly}
                 value={arrivalAirport}
                 onChange={(e) => updateMeta({ arrivalAirport: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  arrivalAirportValidation.error
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {arrivalAirportValidation.error && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {arrivalAirportValidation.error}
+                </p>
+              )}
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 <span className="inline-flex items-center gap-1">
                   <Users className="w-3.5 h-3.5" />
-                  Voyageurs
+                  Adultes (18 ans et +)
                 </span>
               </label>
               <NumericField
                 min={1}
-                max={50}
-                value={travelersCount}
-                onValueChange={(next) => updateStayField({ travelersCount: next })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                max={Number(countrySetting?.maxTravelersPerFolder ?? 30)}
+                disabled={isFolderReadOnly}
+                value={adultsCount}
+                onValueChange={(nextAdults) => {
+                  const cleanAdults = Math.max(1, Math.round(nextAdults || 1));
+                  updateStayField({
+                    adultsCount: cleanAdults,
+                    childrenCount,
+                    travelersCount: cleanAdults + childrenCount,
+                  });
+                }}
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  travelersValidation.errors.adultsCount || travelersValidation.errors.travelersCount
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Enfants (&lt; 18 ans) · Total : {travelersCount} pers.
+              </label>
+              <NumericField
+                min={0}
+                max={Math.max(0, Number(countrySetting?.maxTravelersPerFolder ?? 30) - 1)}
+                disabled={isFolderReadOnly}
+                value={childrenCount}
+                onValueChange={(nextChildren) => {
+                  const cleanChildren = Math.max(0, Math.round(nextChildren || 0));
+                  updateStayField({
+                    adultsCount,
+                    childrenCount: cleanChildren,
+                    travelersCount: adultsCount + cleanChildren,
+                  });
+                }}
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  travelersValidation.errors.childrenCount || travelersValidation.errors.travelersCount
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
+              />
+              {(travelersValidation.errors.travelersCount ||
+                travelersValidation.errors.adultsCount ||
+                travelersValidation.errors.childrenCount) && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {travelersValidation.errors.travelersCount ||
+                    travelersValidation.errors.adultsCount ||
+                    travelersValidation.errors.childrenCount}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1175,9 +1548,10 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               <NumericField
                 min={0}
                 max={30}
+                disabled={isFolderReadOnly}
                 value={luggageCount}
                 onValueChange={(next) => updateMeta({ luggageCount: next })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               />
             </div>
           </div>
@@ -1198,27 +1572,29 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 </p>
               </div>
               {arrivalTransports.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenExplorer(country.cities[0]?.id || lodgingCityId || 'abidjan', 'transport', undefined, {
-                      date: arrivalDate,
-                      targetStep: 1,
-                      targetDayLabel: `Étape 1 · Transfert arrivée (${arrivalDate})`,
-                    })
-                  }
-                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl transition-colors"
-                >
-                  <Car className="w-4 h-4" />
-                  <span>Choisir un transfert aéroport</span>
-                </button>
+                !isFolderReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenExplorer(country.cities[0]?.id || lodgingCityId || 'abidjan', 'transport', undefined, {
+                        date: arrivalDate,
+                        targetStep: 1,
+                        targetDayLabel: `Étape 1 · Transfert arrivée (${arrivalDate})`,
+                      })
+                    }
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl transition-colors"
+                  >
+                    <Car className="w-4 h-4" />
+                    <span>Choisir un transfert aéroport</span>
+                  </button>
+                )
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>Choix validé</span>
                   </span>
-                  {!isFolderPaid && (
+                  {!isFolderReadOnly && (
                     <button
                       type="button"
                       onClick={async () => {
@@ -1244,7 +1620,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             )}
           </div>
 
-          {/* C1: Optional Translation / Interpreter Service */}
+          {/* C1 + C2: Optional Translation / Interpreter Service & Custom Request */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
@@ -1254,46 +1630,246 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {matchingTranslationCount > 0
                     ? `${matchingTranslationCount} fiche(s) de traduction publiée(s) disponible(s).`
-                    : 'Sur demande — coordination AMARO selon vos dates.'}
+                    : 'Aucun profil listé pour cette langue — demande sur mesure transmise à la conciergerie AMARO.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenExplorer(lodgingCityId, 'translation', undefined, {
-                    date: arrivalDate,
-                    targetStep: 1,
-                    targetDayLabel: `Interprète ${translationLang} (${translationScope === 'full_stay' ? 'tout le séjour' : 'jours précis'})`,
-                  })
-                }
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
-              >
-                <span>Choisir un interprète</span>
-              </button>
+              {!isFolderReadOnly && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenExplorer(lodgingCityId, 'translation', undefined, {
+                      date: arrivalDate,
+                      targetStep: 1,
+                      targetDayLabel: `Interprète ${translationLang} (${translationScope === 'full_stay' ? 'tout le séjour' : 'jours précis'})`,
+                    })
+                  }
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
+                >
+                  <span>Choisir un interprète</span>
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <select
+                disabled={isFolderReadOnly}
                 value={translationLang}
                 onChange={(e) => setTranslationLang(e.target.value)}
                 aria-label="Langue d'interprétariat"
-                className="min-h-[44px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold"
+                className="min-h-[44px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold disabled:opacity-60"
               >
-                {['Anglais', 'Français', 'Espagnol', 'Arabe', 'Portugais', 'Mandarin'].map((lng) => (
+                {[
+                  'Anglais',
+                  'Français',
+                  'Espagnol',
+                  'Arabe',
+                  'Portugais',
+                  'Allemand',
+                  'Chinois (Mandarin)',
+                ].map((lng) => (
                   <option key={lng} value={lng}>
                     Langue : {lng}
                   </option>
                 ))}
               </select>
               <select
+                disabled={isFolderReadOnly}
                 value={translationScope}
                 onChange={(e) => setTranslationScope(e.target.value as 'full_stay' | 'specific_days')}
                 aria-label="Durée de l'interprète"
-                className="min-h-[44px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold"
+                className="min-h-[44px] px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl font-semibold disabled:opacity-60"
               >
                 <option value="full_stay">Pour tout le séjour</option>
                 <option value="specific_days">Pour des jours précis</option>
               </select>
             </div>
+
+            {!isFolderReadOnly && onRequestConciergeInterpreter && (
+              <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomInterpreterForm((v) => !v)}
+                    className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-teal-600 text-teal-800 dark:text-teal-300 bg-white dark:bg-slate-900 hover:bg-teal-50 dark:hover:bg-teal-950/30"
+                  >
+                    {matchingTranslationCount === 0
+                      ? 'Demander un interprète sur mesure'
+                      : 'Besoin d’un interprète sur mesure ?'}
+                  </button>
+
+                  {hasTranslationSelected && (
+                    <button
+                      type="button"
+                      onClick={() => setShowChangeInterpreterForm((v) => !v)}
+                      className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-amber-500 text-amber-800 dark:text-amber-300 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                    >
+                      Demander un changement d’interprète
+                    </button>
+                  )}
+                </div>
+
+                {showCustomInterpreterForm && (
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Précisez vos besoins ({translationLang},{' '}
+                      {translationScope === 'full_stay' ? 'tout le séjour' : 'jours précis'})
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={customInterpreterNote}
+                      onChange={(e) => setCustomInterpreterNote(e.target.value)}
+                      placeholder="Ex : besoin d’un interprète bilingue pour rendez-vous professionnels du 12 au 14..."
+                      className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      disabled={customInterpreterBusy}
+                      onClick={async () => {
+                        if (!isSignedIn) {
+                          onRequireSignIn();
+                          return;
+                        }
+                        setCustomInterpreterBusy(true);
+                        try {
+                          const res = await onRequestConciergeInterpreter({
+                            requestType: 'custom_interpreter',
+                            language: translationLang,
+                            date: arrivalDate,
+                            cityId: lodgingCityId,
+                            reason:
+                              customInterpreterNote.trim() ||
+                              `Demande sur mesure (${translationScope === 'full_stay' ? 'tout le séjour' : 'jours précis'})`,
+                          });
+                          setCustomInterpreterFeedback({
+                            ok: res.ok,
+                            message:
+                              res.message ||
+                              (res.ok
+                                ? 'Demande transmise à l’équipe AMARO.'
+                                : 'Impossible d’envoyer la demande.'),
+                            whatsappUrl: res.whatsappUrl,
+                          });
+                          if (res.ok) {
+                            setShowCustomInterpreterForm(false);
+                            setCustomInterpreterNote('');
+                          }
+                        } finally {
+                          setCustomInterpreterBusy(false);
+                        }
+                      }}
+                      className="min-h-[44px] px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl disabled:opacity-50"
+                    >
+                      {customInterpreterBusy
+                        ? 'Envoi en cours...'
+                        : 'Envoyer la demande à AMARO'}
+                    </button>
+                  </div>
+                )}
+
+                {customInterpreterFeedback && (
+                  <div
+                    role="status"
+                    className={`p-3 rounded-xl text-xs space-y-1.5 border ${
+                      customInterpreterFeedback.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                    }`}
+                  >
+                    <p className="font-semibold">{customInterpreterFeedback.message}</p>
+                    {toSafeExternalUrl(customInterpreterFeedback.whatsappUrl) && (
+                      <a
+                        href={toSafeExternalUrl(customInterpreterFeedback.whatsappUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold"
+                      >
+                        Poursuivre sur WhatsApp AMARO
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {showChangeInterpreterForm && hasTranslationSelected && (
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Motif du changement d’interprète
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={changeInterpreterNote}
+                      onChange={(e) => setChangeInterpreterNote(e.target.value)}
+                      placeholder="Ex : souhait d’un profil spécialisé ou changement d’horaire..."
+                      className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      disabled={changeInterpreterBusy}
+                      onClick={async () => {
+                        if (!isSignedIn) {
+                          onRequireSignIn();
+                          return;
+                        }
+                        setChangeInterpreterBusy(true);
+                        try {
+                          const res = await onRequestConciergeInterpreter({
+                            requestType: 'interpreter_change',
+                            language: translationLang,
+                            date: activeTranslationReservation?.scheduledDate || arrivalDate,
+                            cityId: activeTranslationReservation?.cityId || lodgingCityId,
+                            reservationId: activeTranslationReservation?.id,
+                            reason:
+                              changeInterpreterNote.trim() ||
+                              'Changement d’interprète demandé par le client.',
+                          });
+                          setChangeInterpreterFeedback({
+                            ok: res.ok,
+                            message:
+                              res.message ||
+                              (res.ok
+                                ? 'Demande de changement transmise à AMARO.'
+                                : 'Impossible d’envoyer la demande.'),
+                            whatsappUrl: res.whatsappUrl,
+                          });
+                          if (res.ok) {
+                            setShowChangeInterpreterForm(false);
+                            setChangeInterpreterNote('');
+                          }
+                        } finally {
+                          setChangeInterpreterBusy(false);
+                        }
+                      }}
+                      className="min-h-[44px] px-4 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl disabled:opacity-50"
+                    >
+                      {changeInterpreterBusy
+                        ? 'Envoi en cours...'
+                        : 'Confirmer le changement d’interprète'}
+                    </button>
+                  </div>
+                )}
+
+                {changeInterpreterFeedback && (
+                  <div
+                    role="status"
+                    className={`p-3 rounded-xl text-xs space-y-1.5 border ${
+                      changeInterpreterFeedback.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                    }`}
+                  >
+                    <p className="font-semibold">{changeInterpreterFeedback.message}</p>
+                    {toSafeExternalUrl(changeInterpreterFeedback.whatsappUrl) && (
+                      <a
+                        href={toSafeExternalUrl(changeInterpreterFeedback.whatsappUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold"
+                      >
+                        Contacter la conciergerie WhatsApp
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end pt-2">
@@ -1336,9 +1912,10 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 Ville d’hébergement
               </label>
               <select
+                disabled={isFolderReadOnly}
                 value={lodgingCityId}
                 onChange={(e) => updateStayField({ lodgingCityId: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               >
                 {country.cities.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1353,10 +1930,21 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="date"
+                disabled={isFolderReadOnly}
+                min={minAllowedIso}
                 value={arrivalDate}
                 onChange={(e) => updateStayField({ arrivalDate: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-900 border rounded-xl disabled:opacity-60 ${
+                  stayDatesValidation.errors.arrivalDate
+                    ? 'border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {stayDatesValidation.errors.arrivalDate && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {stayDatesValidation.errors.arrivalDate}
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1364,11 +1952,21 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="date"
-                min={arrivalDate}
+                disabled={isFolderReadOnly}
+                min={arrivalDate ? addDaysIso(arrivalDate, 1) : minAllowedIso}
                 value={departureDate}
                 onChange={(e) => updateStayField({ departureDate: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-900 border rounded-xl disabled:opacity-60 ${
+                  stayDatesValidation.errors.departureDate
+                    ? 'border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {stayDatesValidation.errors.departureDate && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {stayDatesValidation.errors.departureDate}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1381,34 +1979,36 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 {lodgingItems.length > 0
-                  ? isFolderPaid
-                    ? 'Dossier réglé : votre hébergement est verrouillé.'
+                  ? isFolderReadOnly
+                    ? 'Dossier réglé ou clôturé : votre hébergement est verrouillé.'
                     : 'Vous pouvez modifier votre choix tant que le dossier n’est pas payé.'
                   : 'Vous pourrez ajouter d’autres villes plus tard à l’étape 3 si vous changez de ville.'}
               </p>
             </div>
             {lodgingItems.length === 0 ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenExplorer(lodgingCityId, 'accommodation', undefined, {
-                    date: arrivalDate,
-                    targetStep: 2,
-                    targetDayLabel: `Étape 2 · Hébergement à ${getCityName(lodgingCityId)}`,
-                  })
-                }
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl transition-colors"
-              >
-                <Building2 className="w-4 h-4" />
-                <span>Choisir un hébergement à {getCityName(lodgingCityId)}</span>
-              </button>
+              !isFolderReadOnly && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenExplorer(lodgingCityId, 'accommodation', undefined, {
+                      date: arrivalDate,
+                      targetStep: 2,
+                      targetDayLabel: `Étape 2 · Hébergement à ${getCityName(lodgingCityId)}`,
+                    })
+                  }
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl transition-colors"
+                >
+                  <Building2 className="w-4 h-4" />
+                  <span>Choisir un hébergement à {getCityName(lodgingCityId)}</span>
+                </button>
+              )
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Hébergement validé</span>
                 </span>
-                {!isFolderPaid && (
+                {!isFolderReadOnly && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -1492,6 +2092,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="text-xs text-slate-500">Ville du jour :</label>
                       <select
+                        disabled={isFolderReadOnly}
                         value={dayCityId}
                         onChange={(e) => {
                           const nextCity = e.target.value;
@@ -1503,7 +2104,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                           });
                         }}
                         aria-label={`Ville du ${dayLabel}`}
-                        className="min-h-[38px] px-2.5 py-1 text-xs font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className="min-h-[38px] px-2.5 py-1 text-xs font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-60"
                       >
                         {country.cities.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -1514,24 +2115,26 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenExplorer(dayCityId, undefined, undefined, {
-                        date,
-                        targetStep: 3,
-                        targetDayLabel: dayLabel,
-                      })
-                    }
-                    className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Ajouter une prestation</span>
-                  </button>
+                  {!isFolderReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenExplorer(dayCityId, undefined, undefined, {
+                          date,
+                          targetStep: 3,
+                          targetDayLabel: dayLabel,
+                        })
+                      }
+                      className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Ajouter une prestation</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Automatic City-Change Intercity Logistics Block */}
-                {cityChanged && (
+                {cityChanged && !isFolderReadOnly && (
                   <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 space-y-2.5">
                     <div className="flex items-start gap-2 text-xs text-amber-950 dark:text-amber-200">
                       <Car className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -1546,20 +2149,22 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenExplorer(prevDayCityId, 'transport', undefined, {
-                            date,
-                            targetStep: 3,
-                            targetDayLabel: `${dayLabel} · Trajet ${getCityName(prevDayCityId)} → ${getCityName(dayCityId)}`,
-                          })
-                        }
-                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0B192C] rounded-lg"
-                      >
-                        <Car className="w-3.5 h-3.5" />
-                        <span>Transport vers {getCityName(dayCityId)}</span>
-                      </button>
+                      {!getBlockingTransportForDate(sortedItems, date) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenExplorer(prevDayCityId, 'transport', undefined, {
+                              date,
+                              targetStep: 3,
+                              targetDayLabel: `${dayLabel} · Trajet ${getCityName(prevDayCityId)} → ${getCityName(dayCityId)}`,
+                            })
+                          }
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0B192C] rounded-lg"
+                        >
+                          <Car className="w-3.5 h-3.5" />
+                          <span>Transport vers {getCityName(dayCityId)}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -1586,14 +2191,9 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                   </p>
                 )}
 
-                {/* Quick single-tap category shortcuts (B1 + B2 transport coverage guard) */}
-                {(() => {
-                  const dayTransportCovered = sortedItems.some(
-                    (it) =>
-                      it.category === 'transport' &&
-                      (it.transportScope === 'multi_day' || it.transportScope === 'daily' || Boolean(it.checkOutDate)) &&
-                      isDateCoveredByTransport(it, date)
-                  );
+                {/* Quick single-tap category shortcuts (B1 + Point 3 transport coverage guard) */}
+                {!isFolderReadOnly && (() => {
+                  const blockingTransport = getBlockingTransportForDate(sortedItems, date);
                   return (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
@@ -1624,11 +2224,26 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                         <Landmark className="w-3.5 h-3.5 text-teal-600" />
                         <span>Site touristique</span>
                       </button>
-                      {dayTransportCovered ? (
-                        <span className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Transport inclus (forfait multi-jours / quotidien)</span>
-                        </span>
+                      {blockingTransport ? (
+                        <div className="inline-flex flex-wrap items-center gap-2">
+                          <span className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Transport déjà couvert ({blockingTransport.serviceTitle})</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingItemId(blockingTransport.id);
+                              setEditDate(blockingTransport.date);
+                              setEditTime(blockingTransport.startTime);
+                              setEditNotes(blockingTransport.notes || '');
+                            }}
+                            className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Modifier mon transport</span>
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"
@@ -1642,7 +2257,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                           className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
                         >
                           <Car className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-                          <span>Transport</span>
+                          <span>Réserver un transport</span>
                         </button>
                       )}
                     </div>
@@ -1653,7 +2268,10 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
           })}
 
           {/* C2: Additional Complementary Services (Shopping, Translation, Wellness) */}
-          <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
+          <div
+            id="complementary-services-section"
+            className="p-4 sm:p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3"
+          >
             <div className="space-y-0.5">
               <h4 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                 Services complémentaires (optionnel)
@@ -1665,6 +2283,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
+                disabled={isFolderReadOnly}
                 onClick={() =>
                   onOpenExplorer(lodgingCityId, 'shopping', undefined, {
                     date: arrivalDate,
@@ -1672,12 +2291,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     targetDayLabel: 'Achats & artisanat',
                   })
                 }
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-amber-400"
+                className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-amber-400 disabled:opacity-50"
               >
                 + Achats &amp; artisanat
               </button>
               <button
                 type="button"
+                disabled={isFolderReadOnly}
                 onClick={() =>
                   onOpenExplorer(lodgingCityId, 'translation', undefined, {
                     date: arrivalDate,
@@ -1685,12 +2305,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     targetDayLabel: `Interprète (${translationLang})`,
                   })
                 }
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-teal-500"
+                className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-teal-500 disabled:opacity-50"
               >
                 + Traduction / interprète
               </button>
               <button
                 type="button"
+                disabled={isFolderReadOnly}
                 onClick={() =>
                   onOpenExplorer(lodgingCityId, 'wellness', undefined, {
                     date: arrivalDate,
@@ -1698,7 +2319,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     targetDayLabel: 'Bien-être & détente',
                   })
                 }
-                className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-emerald-500"
+                className="min-h-[44px] px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:border-emerald-500 disabled:opacity-50"
               >
                 + Bien-être
               </button>
@@ -1752,11 +2373,21 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="date"
-                min={arrivalDate}
+                disabled={isFolderReadOnly}
+                min={arrivalDate ? addDaysIso(arrivalDate, 1) : minAllowedIso}
                 value={departureDate}
                 onChange={(e) => updateStayField({ departureDate: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  stayDatesValidation.errors.departureDate
+                    ? 'border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {stayDatesValidation.errors.departureDate && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {stayDatesValidation.errors.departureDate}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1765,10 +2396,20 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="time"
+                disabled={isFolderReadOnly}
                 value={departureTime}
                 onChange={(e) => updateMeta({ departureTime: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  flightTimesValidation.errors.departureTime
+                    ? 'border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {flightTimesValidation.errors.departureTime && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {flightTimesValidation.errors.departureTime}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1777,10 +2418,21 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               </label>
               <input
                 type="text"
+                maxLength={140}
+                disabled={isFolderReadOnly}
                 value={departureAirport}
                 onChange={(e) => updateMeta({ departureAirport: e.target.value })}
-                className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-60 ${
+                  departureAirportValidation.error
+                    ? 'border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {departureAirportValidation.error && (
+                <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                  {departureAirportValidation.error}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1811,12 +2463,8 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
             {(() => {
-              const coveredByMultiDay = sortedItems.some(
-                (it) =>
-                  it.category === 'transport' &&
-                  (it.transportScope === 'multi_day' || Boolean(it.checkOutDate)) &&
-                  isDateCoveredByTransport(it, departureDate)
-              );
+              const blockingDepartureTransport = getBlockingTransportForDate(sortedItems, departureDate);
+              const coveredByMultiDay = Boolean(blockingDepartureTransport);
               return (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
@@ -1839,27 +2487,29 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                       <span>Transport inclus (multi-jours)</span>
                     </span>
                   ) : departureTransports.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenExplorer(lastNightCityId, 'transport', undefined, {
-                          date: departureDate,
-                          targetStep: 4,
-                          targetDayLabel: `Étape 4 · Transfert retour (${departureDate})`,
-                        })
-                      }
-                      className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl transition-colors"
-                    >
-                      <Car className="w-4 h-4" />
-                      <span>Ajouter le transfert vers l’aéroport</span>
-                    </button>
+                    !isFolderReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenExplorer(lastNightCityId, 'transport', undefined, {
+                            date: departureDate,
+                            targetStep: 4,
+                            targetDayLabel: `Étape 4 · Transfert retour (${departureDate})`,
+                          })
+                        }
+                        className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl transition-colors"
+                      >
+                        <Car className="w-4 h-4" />
+                        <span>Ajouter le transfert vers l’aéroport</span>
+                      </button>
+                    )
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>Choix validé</span>
                       </span>
-                      {!isFolderPaid && (
+                      {!isFolderReadOnly && (
                         <button
                           type="button"
                           onClick={async () => {
@@ -1932,7 +2582,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               <div className="p-4 rounded-xl bg-slate-800/80 border border-slate-700 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                    À PAYER MAINTENANT
+                    À PAYER EN LIGNE
                   </span>
                   <strong className="font-mono text-xl sm:text-2xl font-bold text-white">
                     {formatMoney(separatedTotals.payNowTotal, separatedTotals.targetCur)}
@@ -1947,33 +2597,9 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     <span className="font-sans text-slate-400">Transports :</span>
                     <span>{formatMoney(separatedTotals.transport, separatedTotals.targetCur)}</span>
                   </div>
-                  {separatedTotals.restaurantCaution > 0 && (
-                    <div className="flex justify-between">
-                      <span className="font-sans text-slate-400">Cautions / Menus restaurant :</span>
-                      <span>
-                        {formatMoney(separatedTotals.restaurantCaution, separatedTotals.targetCur)}
-                      </span>
-                    </div>
-                  )}
-                  {separatedTotals.guideDeposit > 0 && (
-                    <div className="flex justify-between">
-                      <span className="font-sans text-slate-400">Acomptes sites &amp; guides (30 %) :</span>
-                      <span>
-                        {formatMoney(separatedTotals.guideDeposit, separatedTotals.targetCur)}
-                      </span>
-                    </div>
-                  )}
-                  {separatedTotals.amaroFees > 0 && (
-                    <div className="flex justify-between text-amber-300">
-                      <span className="font-sans">Frais de service AMARO :</span>
-                      <span>
-                        {formatMoney(separatedTotals.amaroFees, separatedTotals.targetCur)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span className="font-sans text-slate-400">Frais de dossier déductibles :</span>
-                    <span>
+                  <div className="flex justify-between gap-2">
+                    <span className="font-sans text-slate-400">{CLIENT_TAXES_AND_FEES_LABEL} :</span>
+                    <span className="shrink-0">
                       {separatedTotals.feeAlreadyValidated
                         ? '0 (déjà validés et déduits)'
                         : formatMoney(separatedTotals.dossierFeeToPay, separatedTotals.targetCur)}
@@ -1994,14 +2620,16 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                   </strong>
                 </div>
                 <div className="space-y-1 text-xs text-slate-300 pt-2 border-t border-slate-700/70">
-                  <div className="flex justify-between font-mono">
-                    <span className="font-sans text-slate-400">Solde guides &amp; sites (70 %) :</span>
-                    <span>
-                      {formatMoney(separatedTotals.guideOnSite, separatedTotals.targetCur)}
-                    </span>
-                  </div>
+                  {separatedTotals.visitOnSite > 0 && (
+                    <div className="flex justify-between font-mono">
+                      <span className="font-sans text-slate-400">Visites &amp; guides (tarif convenu) :</span>
+                      <span>
+                        {formatMoney(separatedTotals.visitOnSite, separatedTotals.targetCur)}
+                      </span>
+                    </div>
+                  )}
                   <p className="text-slate-300">
-                    Repas à la carte (la caution restaurant éventuelle est déduite directement de votre addition).
+                    Restauration : réservée pour vous, réglée sur place selon ce que vous consommez. Visites : réservées pour vous, réglées sur place au tarif convenu avec le prestataire.
                   </p>
                 </div>
               </div>
@@ -2046,20 +2674,22 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
                 Étapes enregistrées dans votre séjour ({sortedItems.length})
               </h4>
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenExplorer(lodgingCityId, undefined, undefined, {
-                    date: arrivalDate,
-                    targetStep: 5,
-                    targetDayLabel: 'Étape 5 · Récapitulatif',
-                  })
-                }
-                className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Ajouter une prestation</span>
-              </button>
+              {!isFolderReadOnly && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenExplorer(lodgingCityId, undefined, undefined, {
+                      date: arrivalDate,
+                      targetStep: 5,
+                      targetDayLabel: 'Étape 5 · Récapitulatif',
+                    })
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ajouter une prestation</span>
+                </button>
+              )}
             </div>
 
             {sortedItems.length === 0 ? (
@@ -2088,7 +2718,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                   </p>
                 </div>
               </div>
-              {!isFolderPaid && (
+              {!isFolderReadOnly && (
                 <button
                   type="button"
                   onClick={() => setStep(2)}
@@ -2104,20 +2734,22 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 <span>
                   Aucun hébergement sélectionné pour l’instant. Choisissez un hôtel pour activer votre fiche chambre électronique.
                 </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenExplorer(lodgingCityId, 'accommodation', undefined, {
-                      date: arrivalDate,
-                      targetStep: 2,
-                      targetDayLabel: `Étape 2 · Hébergement à ${getCityName(lodgingCityId)}`,
-                    })
-                  }
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Choisir mon hébergement</span>
-                </button>
+                {!isFolderReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenExplorer(lodgingCityId, 'accommodation', undefined, {
+                        date: arrivalDate,
+                        targetStep: 2,
+                        targetDayLabel: `Étape 2 · Hébergement à ${getCityName(lodgingCityId)}`,
+                      })
+                    }
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Choisir mon hébergement</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -2269,9 +2901,9 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 <span className="font-semibold text-slate-700 dark:text-slate-300">
                   Besoin d’aide ? Contacter AMARO :
                 </span>
-                {supportWhatsAppUrl && (
+                {toSafeExternalUrl(supportWhatsAppUrl) && (
                   <a
-                    href={supportWhatsAppUrl}
+                    href={toSafeExternalUrl(supportWhatsAppUrl)!}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="min-h-[40px] inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold hover:bg-emerald-600"
@@ -2314,44 +2946,113 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 <span>Se connecter pour enregistrer et envoyer mes demandes</span>
               </button>
             </div>
+          ) : isFolderReadOnly ? (
+            <div className="p-5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 text-xs sm:text-sm text-emerald-900 dark:text-emerald-200 flex items-center gap-2.5">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                Votre dossier est déjà payé ou clôturé : aucune nouvelle modification ni demande supplémentaire ne peut y être ajoutée.
+              </span>
+            </div>
           ) : (
             <div className="space-y-4">
-              <div id="dossier-fee-box">{dossierFeeSection}</div>
-
-              {effectiveFeeStatus === 'validated' && plannedEnvisagedItems.length > 0 && onSubmitPlannedItems && (
-                <div
-                  id="submit-planned-items-box"
-                  className="p-5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3"
-                >
-                  <div className="space-y-0.5">
-                    <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
-                      Frais de dossier validés · Prêt à envoyer ({plannedEnvisagedItems.length} étape{plannedEnvisagedItems.length > 1 ? 's' : ''})
-                    </p>
-                    <p className="text-xs text-emerald-800 dark:text-emerald-300">
-                      Cliquez pour transmettre vos demandes réelles aux prestataires et à l’équipe AMARO.
-                    </p>
+              {!isStep1Coherent || lodgingItems.length === 0 ? (
+                <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-950 dark:text-amber-200">
+                  <p className="font-bold flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Paiement verrouillé : étapes préalables requises</span>
+                  </p>
+                  <p>
+                    {!isStep1Coherent
+                      ? step1ErrorSummary || 'Complétez et corrigez d’abord vos dates, horaires et voyageurs à l’étape 1 (Arrivée).'
+                      : 'Ajoutez au moins un hébergement à l’étape 2 avant de valider le récapitulatif et d’accéder au paiement.'}
+                  </p>
+                </div>
+              ) : activeFolder && !activeFolder.recapConfirmedAt ? (
+                <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#0B192C] dark:border-amber-400 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <ShieldCheck className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                        Validation obligatoire du récapitulatif avant paiement
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Vérifiez vos dates ({arrivalDate} → {departureDate}), vos {travelersCount} voyageur(s) et votre hébergement ci-dessus, puis confirmez pour débloquer le paiement.
+                      </p>
+                    </div>
                   </div>
+                  {recapConfirmError && (
+                    <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                      {recapConfirmError}
+                    </p>
+                  )}
                   <button
                     type="button"
-                    disabled={submittingBatch}
+                    disabled={confirmingRecap}
                     onClick={async () => {
-                      setSubmittingBatch(true);
+                      if (!onConfirmFolderRecap || !activeFolder) return;
+                      setConfirmingRecap(true);
+                      setRecapConfirmError('');
                       try {
-                        await onSubmitPlannedItems(plannedEnvisagedItems);
+                        const res = await onConfirmFolderRecap(activeFolder.id);
+                        if (!res.ok) {
+                          setRecapConfirmError(
+                            res.error || 'Impossible de valider le récapitulatif pour le moment.'
+                          );
+                        }
                       } finally {
-                        setSubmittingBatch(false);
+                        setConfirmingRecap(false);
                       }
                     }}
-                    className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-xl disabled:opacity-50"
+                    className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 rounded-xl disabled:opacity-50"
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
-                      {submittingBatch
-                        ? 'Envoi en cours...'
-                        : `Envoyer mes ${plannedEnvisagedItems.length} demande(s) de réservation`}
+                      {confirmingRecap
+                        ? 'Validation en cours...'
+                        : 'Confirmer mon récapitulatif et débloquer le paiement'}
                     </span>
                   </button>
                 </div>
+              ) : (
+                <>
+                  <div id="dossier-fee-box">{dossierFeeSection}</div>
+
+                  {effectiveFeeStatus === 'validated' && plannedEnvisagedItems.length > 0 && onSubmitPlannedItems && (
+                    <div
+                      id="submit-planned-items-box"
+                      className="p-5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                          Frais de dossier validés · Prêt à envoyer ({plannedEnvisagedItems.length} étape{plannedEnvisagedItems.length > 1 ? 's' : ''})
+                        </p>
+                        <p className="text-xs text-emerald-800 dark:text-emerald-300">
+                          Cliquez pour transmettre vos demandes réelles aux prestataires et à l’équipe AMARO.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={submittingBatch}
+                        onClick={async () => {
+                          setSubmittingBatch(true);
+                          try {
+                            await onSubmitPlannedItems(plannedEnvisagedItems);
+                          } finally {
+                            setSubmittingBatch(false);
+                          }
+                        }}
+                        className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-600 rounded-xl disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {submittingBatch
+                            ? 'Envoi en cours...'
+                            : `Envoyer mes ${plannedEnvisagedItems.length} demande(s) de réservation`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

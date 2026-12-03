@@ -126,6 +126,11 @@ export interface ServerSystemSetting {
   providerResponseHours?: number;
   balancePaymentHours?: number;
   minAdvanceHours?: number;
+  minBookingAdvanceDays?: number;
+  maxStayNights?: number;
+  maxTravelersPerFolder?: number;
+  ciBudgetMinPerTravelerDayXof?: number;
+  ciBudgetMaxPerTravelerDayXof?: number;
   dossierFeeDeadlineHours?: number;
   maxPendingPaymentFolders?: number;
   abandonmentRiskThreshold?: number;
@@ -972,12 +977,18 @@ export function evaluateJourneyBrain(
     isValidIsoDate(rulesConfig.folderStartDate) &&
     candidate.date === rulesConfig.folderStartDate &&
     candidate.category !== 'accommodation' &&
-    !isAirportTransferOrUrban(candidate) &&
     rulesConfig.arrivalFlightTime &&
     isValidTimeHhMm(rulesConfig.arrivalFlightTime)
   ) {
     const arrivalMin = parseMinutes(rulesConfig.arrivalFlightTime);
-    if (candidateStart < arrivalMin + 180) {
+    if (candidate.category === 'transport' && !looksLikeReturnTransport) {
+      // Point 4 : le transport démarre au plus tôt 1 h à 2 h après l'atterrissage.
+      if (candidateStart < arrivalMin + 60) {
+        conflicts.push(
+          `Marge après atterrissage insuffisante : votre transport démarre au plus tôt 1 h à 2 h après votre atterrissage (${rulesConfig.arrivalFlightTime}), soit à partir de ${formatMinutesHhMm(arrivalMin + 60)}.`
+        );
+      }
+    } else if (candidate.category !== 'transport' && candidateStart < arrivalMin + 180) {
       conflicts.push(
         `Marge après atterrissage insuffisante : attendez au moins 3 h après votre atterrissage (${rulesConfig.arrivalFlightTime}) avant la première activité.`
       );
@@ -1002,8 +1013,11 @@ export function evaluateJourneyBrain(
     }
   }
 
-  // Règle capacité : le nombre de voyageurs doit tenir dans la chambre, le véhicule ou le guide choisi
+  // Point 1 (Transport) : nombre de voitures libre (pas de blocage X personnes par voiture).
+  // Point 2 (Hébergement) : 1 à 5 personnes acceptées dans 1 chambre ; 6+ => 2+ chambres gérées via selectedOffers.
   if (
+    candidate.category !== 'transport' &&
+    candidate.category !== 'accommodation' &&
     typeof rulesConfig?.travelersCount === 'number' &&
     typeof rulesConfig?.serviceCapacity === 'number' &&
     rulesConfig.serviceCapacity > 0 &&
@@ -1182,17 +1196,29 @@ export function evaluateJourneyBrain(
       );
     }
 
-    // B4 (Sens Hébergement -> Activités du jour) : vérifier la faisabilité routière si des activités sont déjà prévues dans une autre ville ce jour-là
-    for (const dayAct of sameDayItems) {
-      if (dayAct.category === 'accommodation' || dayAct.category === 'transport' || dayAct.isFreeTimeBlock) {
-        continue;
+    // B4 (Sens Hébergement -> Activités sur toutes les nuits couvertes) : vérifier la faisabilité routière si des activités sont déjà prévues dans une autre ville
+    const coveredCheckOut =
+      rulesConfig?.checkOutDate &&
+      isValidIsoDate(rulesConfig.checkOutDate) &&
+      rulesConfig.checkOutDate > candidate.date
+        ? rulesConfig.checkOutDate
+        : '';
+    const coveredActivities = filteredExistingItems.filter((act) => {
+      if (act.category === 'accommodation' || act.category === 'transport' || act.isFreeTimeBlock) {
+        return false;
       }
+      return coveredCheckOut
+        ? act.date >= candidate.date && act.date < coveredCheckOut
+        : act.date === candidate.date;
+    });
+    for (const dayAct of coveredActivities) {
       if (dayAct.cityId && candidate.cityId && dayAct.cityId.toLowerCase() !== candidate.cityId.toLowerCase()) {
         const roadMins = getInterCityTravelMinutes(dayAct.cityId, candidate.cityId);
-        const actEnd = parseMinutes(dayAct.startTime) + Math.max(15, Number(dayAct.durationMinutes || 60));
-        if (roadMins >= 240 && actEnd + roadMins > 22 * 60 + 30) {
+        const actStart = parseMinutes(dayAct.startTime);
+        const actEnd = actStart + Math.max(15, Number(dayAct.durationMinutes || 60));
+        if (roadMins >= 240 || actStart < 6 * 60 + roadMins || actEnd + roadMins > 22 * 60 + 30) {
           conflicts.push(
-            `Cohérence géographique impossible : « ${dayAct.serviceTitle} » est prévu à ${dayAct.cityId} jusqu’à ${dayAct.endTime}, avec ~${Math.round(roadMins / 60)} h de route vers votre hébergement à ${candidate.cityId}.`
+            `Cohérence géographique impossible : « ${dayAct.serviceTitle} » est prévu à ${dayAct.cityId} le ${dayAct.date} (${dayAct.startTime}–${dayAct.endTime}), avec ~${Math.round((roadMins / 60) * 10) / 10} h de route depuis votre hébergement à ${candidate.cityId}.`
           );
         }
       }

@@ -17,6 +17,7 @@ import {
   Plus,
   Printer,
   Share2,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -70,18 +71,36 @@ import {
 import { TRANSLATIONS } from '../../i18n/translations';
 import { authorizedFetch } from '../../lib/apiClient';
 import {
-  calculateCircuitAFee,
   CLIENT_TAXES_AND_FEES_LABEL,
   convertCurrencyIndicative,
   parseSelectedOffersJson,
   PROVIDER_COMMISSION_LABEL,
 } from '../../lib/offerEngine';
+import { compressReceiptImageToDataUrl } from '../../lib/imageUploadHelper';
 import { stripPiiForPublicCarnet } from '../../lib/scheduleSlotHelper';
 import { IdentityVerificationModal } from './IdentityVerificationModal';
-import { OtpPhoneVerificationModal } from './OtpPhoneVerificationModal';
 import type { LegalDocKey } from './LegalAndCharterModal';
 import type { OfflineTravelSnapshot } from '../../lib/offlineTravelVault';
 import { NumericField } from './NumericField';
+import {
+  addDaysIso,
+  computeAutoDailyBudget,
+  computeStayInclusiveDays,
+  DEFAULT_CI_VALIDATION_POLICY,
+  getDefaultStayDates,
+  getTodayIso,
+  sanitizePlainText,
+  validateBudgetCoherence,
+  validateDateWithinStayOrFuture,
+  validateFlightTimesCoherence,
+  validateHumanName,
+  validatePhoneCiOrIntl,
+  validatePositiveExpenseAmount,
+  validateStayDates,
+  validateTimeHhMm,
+  validateTransactionRef,
+  validateTravelersBreakdown,
+} from '../../lib/formValidation';
 
 interface ElectronicReceiptData {
   receiptNumber: string;
@@ -126,10 +145,13 @@ interface JourneyHubViewProps {
   displayCurrency: CurrencyCode;
   rateInfo: RateInfo | null;
   isSignedIn: boolean;
+  authUserUid?: string | null;
   onRequireSignIn: () => void;
   catalogue: CatalogueItem[];
   folders: JourneyFolderDoc[];
   activeFolder: JourneyFolderDoc | null;
+  resumableFolderCandidate?: JourneyFolderDoc | null;
+  onDismissResumePrompt?: () => void;
   onSelectFolder: (folderId: string) => void;
   onCreateFolder: (payload: {
     title: string;
@@ -138,6 +160,8 @@ interface JourneyHubViewProps {
     startDate: string;
     endDate: string;
     travelersCount: number;
+    adultsCount?: number;
+    childrenCount?: number;
     totalBudget: number;
     dailyBudget: number;
     currency: CurrencyCode;
@@ -150,11 +174,12 @@ interface JourneyHubViewProps {
     totalBudget: number,
     dailyBudget: number,
     preferencesNotes: string
-  ) => Promise<void>;
+  ) => Promise<{ ok: boolean; error?: string } | void>;
   onUpdateFolderStatus: (
     folderId: string,
     status: JourneyFolderDoc['status']
   ) => Promise<void>;
+  onConfirmFolderRecap?: (folderId: string) => Promise<{ ok: boolean; error?: string }>;
   onDeleteFolder?: (
     folderId: string
   ) => Promise<{ deletedFolderTitle: string; deletedReservationsCount: number } | null>;
@@ -193,7 +218,7 @@ interface JourneyHubViewProps {
     date: string,
     startTime: string,
     participants: number
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   notifications: NotificationDoc[];
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
   onMarkAllNotificationsRead?: () => Promise<void>;
@@ -218,7 +243,7 @@ interface JourneyHubViewProps {
     amount: number;
     currency: CurrencyCode;
     date: string;
-  }) => Promise<void>;
+  }) => Promise<{ ok: boolean; error?: string } | void>;
   folderShares?: FolderShareDoc[];
   onCreateFolderShare?: (folderId: string) => Promise<void>;
   onRevokeFolderShare?: (shareId: string) => Promise<void>;
@@ -268,6 +293,10 @@ interface JourneyHubViewProps {
       endDate: string;
       primaryCityId: string;
       travelersCount: number;
+      adultsCount?: number;
+      childrenCount?: number;
+      arrivalFlightTime?: string;
+      returnFlightTime?: string;
     }
   ) => Promise<void>;
   onDeleteGuestItem: (itemId: string) => Promise<void>;
@@ -288,6 +317,14 @@ interface JourneyHubViewProps {
     siteOrPlace?: string;
   }) => Promise<CommunityPostDoc | null>;
   onRevokePublicCarnet?: (postId: string) => Promise<boolean>;
+  onRequestConciergeInterpreter?: (payload: {
+    requestType: 'custom_interpreter' | 'interpreter_change';
+    language?: string;
+    date?: string;
+    cityId?: string;
+    reason?: string;
+    reservationId?: string;
+  }) => Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }>;
 }
 
 type JourneySubTab = 'agenda' | 'journal' | 'reservations';
@@ -326,14 +363,18 @@ export function JourneyHubView({
   displayCurrency,
   rateInfo,
   isSignedIn,
+  authUserUid = null,
   onRequireSignIn,
   catalogue,
   folders,
   activeFolder,
+  resumableFolderCandidate = null,
+  onDismissResumePrompt,
   onSelectFolder,
   onCreateFolder,
   onUpdateFolderBudget,
   onUpdateFolderStatus,
+  onConfirmFolderRecap,
   onDeleteFolder,
   folderItems,
   onUpdateJourneyItem,
@@ -390,6 +431,7 @@ export function JourneyHubView({
   publicCommunityPosts = [],
   onSharePublicCarnet,
   onRevokePublicCarnet,
+  onRequestConciergeInterpreter,
 }: JourneyHubViewProps) {
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
 
@@ -420,6 +462,11 @@ export function JourneyHubView({
         clientReservations.some(
           (r) => r.folderId === activeFolder.id && r.paymentStatus === 'succeeded'
         ))
+  );
+  const isFolderReadOnly = Boolean(
+    hasPaidBalance ||
+      isCompletedLocked ||
+      ['archived', 'abandoned', 'expired'].includes(activeFolder?.status || '')
   );
 
   const cleanAmaroWhatsapp = cleanClientSettingValue(
@@ -463,7 +510,39 @@ export function JourneyHubView({
   }, [forceNotificationsNonce, isCompletedLocked]);
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  }, [subTab, activeFolder?.id]);
+  }, [subTab, activeFolder?.id, lastValidatedStage?.nonce]);
+  const minAdvanceDays = Math.max(
+    1,
+    Math.round(countrySetting?.minBookingAdvanceDays ?? DEFAULT_CI_VALIDATION_POLICY.minAdvanceDays)
+  );
+  const maxStayNights = Math.max(
+    1,
+    Math.round(countrySetting?.maxStayNights ?? DEFAULT_CI_VALIDATION_POLICY.maxStayNights)
+  );
+  const maxTravelers = Math.max(
+    1,
+    Math.round(countrySetting?.maxTravelersPerFolder ?? DEFAULT_CI_VALIDATION_POLICY.maxTravelers)
+  );
+  const ciBudgetMinXof = Math.max(
+    1_000,
+    Math.round(
+      countrySetting?.ciBudgetMinPerTravelerDayXof ??
+        DEFAULT_CI_VALIDATION_POLICY.minPerTravelerDayXof
+    )
+  );
+  const ciBudgetMaxXof = Math.max(
+    ciBudgetMinXof,
+    Math.round(
+      countrySetting?.ciBudgetMaxPerTravelerDayXof ??
+        DEFAULT_CI_VALIDATION_POLICY.maxPerTravelerDayXof
+    )
+  );
+  const minAllowedArrivalIso = addDaysIso(getTodayIso(), minAdvanceDays);
+  const defaultStayDates = useMemo(
+    () => getDefaultStayDates(minAdvanceDays, 5),
+    [minAdvanceDays]
+  );
+
   const [showOptionsDrawer, setShowOptionsDrawer] = useState<boolean>(false);
   const [showAdvancedLifecycle, setShowAdvancedLifecycle] = useState<boolean>(false);
   const [lifecyclePhase, setLifecyclePhase] = useState<JourneyLifecyclePhase>('avant');
@@ -475,17 +554,30 @@ export function JourneyHubView({
   const [primaryCityId, setPrimaryCityId] = useState<string>(
     () => currentCountry.cities[0]?.id || 'abidjan'
   );
-  const [startDate, setStartDate] = useState<string>('2026-11-15');
-  const [endDate, setEndDate] = useState<string>('2026-11-21');
+  const [startDate, setStartDate] = useState<string>(() => getDefaultStayDates(1, 5).arrivalDate);
+  const [endDate, setEndDate] = useState<string>(() => getDefaultStayDates(1, 5).departureDate);
+  const [adultsCount, setAdultsCount] = useState<number>(2);
+  const [childrenCount, setChildrenCount] = useState<number>(0);
   const [travelersCount, setTravelersCount] = useState<number>(2);
-  const [totalBudget, setTotalBudget] = useState<number>(350000);
-  const [dailyBudget, setDailyBudget] = useState<number>(50000);
+  const [totalBudget, setTotalBudget] = useState<number>(360000);
   const [folderCurrency, setFolderCurrency] = useState<CurrencyCode>('XOF');
   const [preferencesNotes, setPreferencesNotes] = useState<string>(
     'Rythme équilibré, gastronomie locale, respect des sites patrimoniaux.'
   );
-  const [arrivalFlightTime, setArrivalFlightTime] = useState<string>('');
-  const [returnFlightTime, setReturnFlightTime] = useState<string>('');
+  const [arrivalFlightTime, setArrivalFlightTime] = useState<string>('14:30');
+  const [returnFlightTime, setReturnFlightTime] = useState<string>('18:30');
+  const [createFormErrors, setCreateFormErrors] = useState<{
+    title?: string;
+    startDate?: string;
+    endDate?: string;
+    travelersCount?: string;
+    adultsCount?: string;
+    childrenCount?: string;
+    totalBudget?: string;
+    arrivalFlightTime?: string;
+    returnFlightTime?: string;
+    preferencesNotes?: string;
+  }>({});
   const [budgetOverrunModal, setBudgetOverrunModal] = useState<{
     res: ReservationDoc;
     message: string;
@@ -497,6 +589,9 @@ export function JourneyHubView({
     title: string;
     reservationsCount: number;
   } | null>(null);
+
+  const createStayDaysCount = Math.max(1, computeStayInclusiveDays(startDate, endDate) || 6);
+  const computedDailyBudget = computeAutoDailyBudget(totalBudget, createStayDaysCount);
 
   React.useEffect(() => {
     if (selectedCountryCode && (!activeFolder || folders.length === 0)) {
@@ -513,43 +608,51 @@ export function JourneyHubView({
   }, [countriesRegistry, selectedCountryCode, activeFolder, folders.length]);
 
   React.useEffect(() => {
-    setFeePaymentMethod(currentCountry.paymentMethods[0] || 'Virement bancaire');
+    const wavePreferred = (currentCountry.paymentMethods || []).find((m) =>
+      m.toLowerCase().includes('wave')
+    );
+    setFeePaymentMethod(wavePreferred || currentCountry.paymentMethods[0] || 'Wave');
     setCustomCityId((prev) => {
       if (currentCountry.cities.some((c) => c.id === prev)) return prev;
       return currentCountry.cities[0]?.id || '';
     });
   }, [currentCountry]);
 
-  // Dossier Fee Declaration State (Bloc 2)
-  const [feePaymentMethod, setFeePaymentMethod] = useState<string>(
-    () => currentCountry.paymentMethods[0] || 'Virement bancaire'
-  );
+  // Dossier Fee Declaration State (Bloc 2 + Point 7 Manual Wave)
+  const [feePaymentMethod, setFeePaymentMethod] = useState<string>(() => {
+    const wavePreferred = (currentCountry.paymentMethods || []).find((m) =>
+      m.toLowerCase().includes('wave')
+    );
+    return wavePreferred || currentCountry.paymentMethods[0] || 'Wave';
+  });
   const [feePayerName, setFeePayerName] = useState<string>('');
   const [feePayerPhone, setFeePayerPhone] = useState<string>('');
+  const [feePaidAmountXof, setFeePaidAmountXof] = useState<number>(
+    () => countrySetting?.dossierFeeXof ?? countrySetting?.dossierFeeAmount ?? 20000
+  );
   const [feeTxRef, setFeeTxRef] = useState<string>('');
+  const [feeProofImageDataUrl, setFeeProofImageDataUrl] = useState<string>('');
+  const [feeProofFileName, setFeeProofFileName] = useState<string>('');
+  const [feeProofBusy, setFeeProofBusy] = useState<boolean>(false);
+  const [feeFormErrors, setFeeFormErrors] = useState<{
+    payerName?: string;
+    payerPhone?: string;
+    paidAmount?: string;
+    txRef?: string;
+    cgv?: string;
+    gate?: string;
+  }>({});
   const [acceptedCgvForFee, setAcceptedCgvForFee] = useState<boolean>(false);
   const [declaringFee, setDeclaringFee] = useState<boolean>(false);
   const [localFeeOverrideStatus, setLocalFeeOverrideStatus] = useState<string | null>(null);
-  const [showOtpModal, setShowOtpModal] = useState<boolean>(false);
-  const [isPhoneVerified, setIsPhoneVerified] = useState<boolean>(false);
-  const [otpServiceAvailable, setOtpServiceAvailable] = useState<boolean>(false);
+  const [journalReviewRatingByRes, setJournalReviewRatingByRes] = useState<Record<string, number>>({});
+  const [journalReviewTextByRes, setJournalReviewTextByRes] = useState<Record<string, string>>({});
+  const [submittingJournalReviewId, setSubmittingJournalReviewId] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    authorizedFetch('/api/amaro/auth/otp/status')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data && typeof data.configured === 'boolean') {
-          setOtpServiceAvailable(Boolean(data.configured));
-        }
-      })
-      .catch(() => {
-        // Leave false when unauthenticated or offline
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeFolder?.id]);
+    setLocalFeeOverrideStatus(null);
+    setFeeFormErrors({});
+  }, [authUserUid, activeFolder?.id]);
 
   // Optional Travel Intention State (9.2)
   const [selectedMotivations, setSelectedMotivations] = useState<string[]>([]);
@@ -564,7 +667,13 @@ export function JourneyHubView({
   const [expLabel, setExpLabel] = useState<string>('');
   const [expCategory, setExpCategory] = useState<ServiceCategory>('restaurant');
   const [expAmount, setExpAmount] = useState<number>(5000);
-  const [expDate, setExpDate] = useState<string>('2026-11-16');
+  const [expDate, setExpDate] = useState<string>(() => defaultStayDates.arrivalDate);
+  const [expenseFormErrors, setExpenseFormErrors] = useState<{
+    label?: string;
+    amount?: string;
+    date?: string;
+    general?: string;
+  }>({});
 
   // Smart Alternatives & Recalculation Preview (Lot 1.3 & 1.4)
   const [altDrawerRes, setAltDrawerRes] = useState<ReservationDoc | null>(null);
@@ -595,8 +704,13 @@ export function JourneyHubView({
   // Quick budget update state for active folder
   const [editingBudget, setEditingBudget] = useState<boolean>(false);
   const [editTotal, setEditTotal] = useState<string>('');
-  const [editDaily, setEditDaily] = useState<string>('');
   const [editNotes, setEditNotes] = useState<string>('');
+  const [budgetEditErrors, setBudgetEditErrors] = useState<{
+    totalBudget?: string;
+    notes?: string;
+    general?: string;
+  }>({});
+  const [savingBudgetEdit, setSavingBudgetEdit] = useState<boolean>(false);
   const [identityModalRes, setIdentityModalRes] = useState<ReservationDoc | null>(null);
   const [serverChannelDiag, setServerChannelDiag] = useState<
     Record<string, { configured: boolean; status: string; providerMode?: string }>
@@ -659,6 +773,7 @@ export function JourneyHubView({
   const [stepEditDate, setStepEditDate] = useState<string>('');
   const [stepEditTime, setStepEditTime] = useState<string>('');
   const [stepEditNotes, setStepEditNotes] = useState<string>('');
+  const [stepEditError, setStepEditError] = useState<string>('');
   const [savingStepEdit, setSavingStepEdit] = useState<boolean>(false);
 
   // Electronic Logbook (Carnet de Voyage Électronique) local draft states
@@ -671,10 +786,15 @@ export function JourneyHubView({
   // Custom milestone form for Logbook
   const [customStepTitle, setCustomStepTitle] = useState<string>('');
   const [customCityId, setCustomCityId] = useState<string>(() => currentCountry.cities[0]?.id || '');
-  const [customDate, setCustomDate] = useState<string>('2026-11-16');
+  const [customDate, setCustomDate] = useState<string>(() => getTodayIso());
   const [customPersonalNote, setCustomPersonalNote] = useState<string>('');
   const [customPhotoUrl, setCustomPhotoUrl] = useState<string>('');
   const [customContactNote, setCustomContactNote] = useState<string>('');
+  const [customJournalErrors, setCustomJournalErrors] = useState<{
+    title?: string;
+    date?: string;
+    note?: string;
+  }>({});
 
   const selectedCountry =
     countriesRegistry.find((c) => c.code === countryCode) ||
@@ -858,7 +978,7 @@ export function JourneyHubView({
     folderItems,
   ]);
 
-  // RÈGLE AMARO 4 : Calcul transparent des deux totaux séparés (À PAYER MAINTENANT vs À PAYER SUR PLACE)
+  // RÈGLE AMARO 4 + Point 6 : En ligne uniquement transport + hébergement + frais de dossier (20 000 FCFA brut). Restauration & visites sur place.
   const globalJourneyPaymentTotals = useMemo(() => {
     const targetCur = activeFolder?.currency || displayCurrency;
     const rates = rateInfo?.rates;
@@ -872,27 +992,14 @@ export function JourneyHubView({
 
     let hotelTotalXof = 0;
     let transportTotalXof = 0;
-    let restaurantCautionTotalXof = 0;
-    let restaurantFixedMenuTotalXof = 0;
-    let guideDepositTotalXof = 0;
-    let guideOnSiteTotalXof = 0;
-    let amaroFeesTotalXof = 0;
+    let visitOnSiteTotalXof = 0;
     let circuitBCommissionsTotalXof = 0;
 
     for (const r of folderRes) {
       const isCircuitB = r.circuitType === 'circuit_b_partner';
       const provPrice = Number(r.providerPrice || 0);
-      const fee = Number(
-        r.amaroFee !== undefined
-          ? r.amaroFee
-          : isCircuitB
-          ? 0
-          : calculateCircuitAFee(provPrice)
-      );
 
-      if (!isCircuitB) {
-        amaroFeesTotalXof += fee;
-      } else {
+      if (isCircuitB) {
         circuitBCommissionsTotalXof += Math.round(provPrice * 0.10);
       }
 
@@ -900,19 +1007,8 @@ export function JourneyHubView({
         hotelTotalXof += provPrice;
       } else if (r.category === 'transport') {
         transportTotalXof += provPrice;
-      } else if (r.category === 'restaurant') {
-        if (r.restaurantBookingType === 'menu_fixe' || provPrice > 0) {
-          restaurantFixedMenuTotalXof += provPrice;
-        } else {
-          restaurantCautionTotalXof += r.restaurantCautionXof || 5000;
-        }
       } else if (r.category === 'site' || r.category === 'translation') {
-        const deposit = Math.round(provPrice * 0.30);
-        const onSite = Math.round(provPrice * 0.70);
-        guideDepositTotalXof += deposit;
-        guideOnSiteTotalXof += onSite;
-      } else {
-        hotelTotalXof += provPrice;
+        visitOnSiteTotalXof += provPrice;
       }
     }
 
@@ -922,26 +1018,14 @@ export function JourneyHubView({
       (localFeeOverrideStatus || activeFolder?.dossierFeeStatus) === 'validated';
     const dossierFeeToPayNowXof = feeAlreadyValidated ? 0 : dossierFeeAmountXof;
 
-    const payNowXof =
-      hotelTotalXof +
-      transportTotalXof +
-      restaurantCautionTotalXof +
-      restaurantFixedMenuTotalXof +
-      guideDepositTotalXof +
-      dossierFeeToPayNowXof +
-      amaroFeesTotalXof;
-
-    const payOnSiteXof = guideOnSiteTotalXof;
+    const payNowXof = hotelTotalXof + transportTotalXof + dossierFeeToPayNowXof;
+    const payOnSiteXof = visitOnSiteTotalXof;
 
     return {
       targetCur,
       hotelTotal: convertValue(hotelTotalXof, 'XOF', targetCur, rates),
       transportTotal: convertValue(transportTotalXof, 'XOF', targetCur, rates),
-      restaurantCautionTotal: convertValue(restaurantCautionTotalXof, 'XOF', targetCur, rates),
-      restaurantFixedMenuTotal: convertValue(restaurantFixedMenuTotalXof, 'XOF', targetCur, rates),
-      guideDepositTotal: convertValue(guideDepositTotalXof, 'XOF', targetCur, rates),
-      guideOnSiteTotal: convertValue(guideOnSiteTotalXof, 'XOF', targetCur, rates),
-      amaroFeesTotal: convertValue(amaroFeesTotalXof, 'XOF', targetCur, rates),
+      visitOnSiteTotal: convertValue(visitOnSiteTotalXof, 'XOF', targetCur, rates),
       dossierFeeToPayNow: convertValue(dossierFeeToPayNowXof, 'XOF', targetCur, rates),
       dossierFeeAlreadyValidated: feeAlreadyValidated,
       payNowTotal: convertValue(payNowXof, 'XOF', targetCur, rates),
@@ -1132,23 +1216,101 @@ export function JourneyHubView({
     };
   }, [activeFolder, clientReservations]);
 
+  const hasAccommodationSelected = useMemo(() => {
+    if (!activeFolder) return false;
+    return (
+      folderItems.some((it) => it.category === 'accommodation') ||
+      clientReservations.some(
+        (r) =>
+          r.folderId === activeFolder.id &&
+          r.category === 'accommodation' &&
+          !['cancelled', 'rejected', 'refunded'].includes(r.status)
+      )
+    );
+  }, [activeFolder, clientReservations, folderItems]);
+
+  const canPayDossierFee = Boolean(
+    activeFolder &&
+      activeFolder.recapConfirmedAt &&
+      hasAccommodationSelected
+  );
+
+  const handleProofFileChange = async (file: File | null) => {
+    if (!file) {
+      setFeeProofImageDataUrl('');
+      setFeeProofFileName('');
+      return;
+    }
+    setFeeProofBusy(true);
+    try {
+      const dataUrl = await compressReceiptImageToDataUrl(file);
+      setFeeProofImageDataUrl(dataUrl);
+      setFeeProofFileName(file.name);
+      setFeeFormErrors((p) => ({ ...p, txRef: undefined }));
+    } catch (err: any) {
+      const msg = err?.message || 'Capture d’écran invalide.';
+      setFeeFormErrors((p) => ({ ...p, txRef: msg }));
+      if (onNotify) onNotify(msg);
+    } finally {
+      setFeeProofBusy(false);
+    }
+  };
+
   const handleDeclareDossierFee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeFolder || !acceptedCgvForFee || declaringFee) return;
-    const digitsCount = feePayerPhone.replace(/\D/g, '').length;
-    if (digitsCount < 8) {
-      if (onNotify) {
-        onNotify('Veuillez saisir un numéro de téléphone joignable (minimum 8 chiffres).');
-      }
+    if (!activeFolder || declaringFee) return;
+    const nextErrors: {
+      payerName?: string;
+      payerPhone?: string;
+      paidAmount?: string;
+      txRef?: string;
+      cgv?: string;
+      gate?: string;
+    } = {};
+
+    if (!activeFolder.recapConfirmedAt || !hasAccommodationSelected) {
+      nextErrors.gate =
+        'Le paiement est bloqué : renseignez votre arrivée et au moins 1 hébergement, puis cliquez sur « Confirmer mon récapitulatif » à l’étape 5.';
+    }
+
+    const trimmedName = feePayerName.trim();
+    if (trimmedName) {
+      const nameCheck = validateHumanName(trimmedName, 'Nom du payeur', false);
+      if (!nameCheck.valid) nextErrors.payerName = nameCheck.error;
+    }
+
+    const phoneCheck = validatePhoneCiOrIntl(feePayerPhone, true);
+    if (!phoneCheck.valid) nextErrors.payerPhone = phoneCheck.error;
+
+    const expectedFee = budgetBreakdown.dossierFeeAmountXof;
+    const paidAmt = Math.round(Number(feePaidAmountXof || 0));
+    if (!Number.isFinite(paidAmt) || paidAmt < expectedFee) {
+      nextErrors.paidAmount = `Le montant payé doit être d’au moins ${expectedFee.toLocaleString('fr-FR')} FCFA.`;
+    }
+
+    const hasScreenshot = feeProofImageDataUrl.startsWith('data:image/');
+    const cleanRef = feeTxRef.trim();
+    if (!hasScreenshot && !cleanRef) {
+      nextErrors.txRef =
+        'Ajoutez une capture d’écran du paiement OU saisissez la référence de transaction.';
+    } else if (cleanRef) {
+      const txCheck = validateTransactionRef(cleanRef);
+      if (!txCheck.valid) nextErrors.txRef = txCheck.error;
+    }
+
+    if (!acceptedCgvForFee) {
+      nextErrors.cgv =
+        'Cochez la case d’acceptation des Conditions générales et de la Politique d’annulation.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFeeFormErrors(nextErrors);
+      const firstErr = Object.values(nextErrors)[0];
+      if (firstErr && onNotify) onNotify(firstErr);
       return;
     }
-    if (otpServiceAvailable && !isPhoneVerified) {
-      setShowOtpModal(true);
-      if (onNotify) {
-        onNotify('Veuillez vérifier votre numéro de téléphone par OTP WhatsApp ou SMS avant de valider.');
-      }
-      return;
-    }
+    setFeeFormErrors({});
+
     setDeclaringFee(true);
     try {
       const resp = await authorizedFetch(
@@ -1158,10 +1320,13 @@ export function JourneyHubView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             paymentMethod: feePaymentMethod,
-            payerName: feePayerName.trim(),
-            payerPhone: feePayerPhone.trim(),
-            transactionRef: feeTxRef.trim(),
-            transactionReference: feeTxRef.trim(),
+            ...(trimmedName ? { payerName: trimmedName } : {}),
+            payerPhone: phoneCheck.value || feePayerPhone.trim(),
+            paidAmountXof: paidAmt,
+            ...(cleanRef
+              ? { transactionRef: cleanRef, transactionReference: cleanRef }
+              : {}),
+            ...(hasScreenshot ? { proofImageDataUrl: feeProofImageDataUrl } : {}),
             termsAccepted: true,
             acceptedCgv: true,
           }),
@@ -1169,14 +1334,18 @@ export function JourneyHubView({
       );
       const data = await resp.json();
       if (!resp.ok) {
+        setFeeFormErrors({ gate: data?.error || 'Impossible de déclarer les frais de dossier.' });
         if (onNotify) onNotify(data?.error || 'Impossible de déclarer les frais de dossier.');
         return;
       }
       setLocalFeeOverrideStatus('in_verification');
       setFeeTxRef('');
+      setFeeProofImageDataUrl('');
+      setFeeProofFileName('');
+      setFeeFormErrors({});
       if (onNotify) {
         onNotify(
-          'Versement des frais de dossier déclaré. L’administrateur vérifiera la réception avant l’envoi des réservations.'
+          'Preuve de paiement envoyée. L’administrateur vérifiera la réception dans son tableau de bord.'
         );
       }
     } catch {
@@ -1331,7 +1500,19 @@ export function JourneyHubView({
   };
 
   const handleStartOnlineDossierFeeCheckout = async () => {
-    if (!activeFolder || !acceptedCgvForFee) {
+    if (!activeFolder) return;
+    if (!activeFolder.recapConfirmedAt || !hasAccommodationSelected) {
+      const gateMsg =
+        'Le paiement est accessible uniquement après validation du récapitulatif (arrivée et hébergement renseignés).';
+      setFeeFormErrors((prev) => ({ ...prev, gate: gateMsg }));
+      onNotify?.(gateMsg);
+      return;
+    }
+    if (!acceptedCgvForFee) {
+      setFeeFormErrors((prev) => ({
+        ...prev,
+        cgv: 'Cochez les CGV Client et la Politique d’annulation avant de régler.',
+      }));
       onNotify?.('Veuillez accepter les CGV Client et la Politique d’annulation avant de régler.');
       return;
     }
@@ -1429,19 +1610,90 @@ export function JourneyHubView({
       onRequireSignIn();
       return;
     }
+    const nextErrors: typeof createFormErrors = {};
+    const titleCheck = sanitizePlainText(title, {
+      fieldLabel: 'Nom du voyage',
+      minLength: 2,
+      maxLength: 130,
+      required: true,
+      example: 'Ex. : Découverte Abidjan & Grand-Bassam',
+    });
+    if (!titleCheck.valid) nextErrors.title = titleCheck.error;
+
+    const datesCheck = validateStayDates({
+      arrivalDate: startDate,
+      departureDate: endDate,
+      minAdvanceDays,
+      maxStayNights,
+    });
+    if (datesCheck.errors.arrivalDate) nextErrors.startDate = datesCheck.errors.arrivalDate;
+    if (datesCheck.errors.departureDate) nextErrors.endDate = datesCheck.errors.departureDate;
+
+    const travCheck = validateTravelersBreakdown({
+      travelersCount,
+      adultsCount,
+      childrenCount,
+      maxTravelers,
+    });
+    if (travCheck.errors.travelersCount) nextErrors.travelersCount = travCheck.errors.travelersCount;
+    if (travCheck.errors.adultsCount) nextErrors.adultsCount = travCheck.errors.adultsCount;
+    if (travCheck.errors.childrenCount) nextErrors.childrenCount = travCheck.errors.childrenCount;
+
+    const daysCount = Math.max(1, datesCheck.days || createStayDaysCount);
+    const computedDaily = computeAutoDailyBudget(totalBudget, daysCount);
+    const budgetCheck = validateBudgetCoherence({
+      totalBudget,
+      dailyBudget: computedDaily,
+      daysCount,
+      travelersCount: travCheck.travelersCount,
+      currency: folderCurrency,
+      minPerTravelerDayXof: ciBudgetMinXof,
+      maxPerTravelerDayXof: ciBudgetMaxXof,
+    });
+    if (budgetCheck.errors.totalBudget) nextErrors.totalBudget = budgetCheck.errors.totalBudget;
+
+    if (arrivalFlightTime || returnFlightTime) {
+      const timeCheck = validateFlightTimesCoherence({
+        arrivalDate: startDate,
+        departureDate: endDate,
+        arrivalTime: arrivalFlightTime || '14:30',
+        departureTime: returnFlightTime || '18:30',
+      });
+      if (timeCheck.errors.arrivalTime) nextErrors.arrivalFlightTime = timeCheck.errors.arrivalTime;
+      if (timeCheck.errors.departureTime) nextErrors.returnFlightTime = timeCheck.errors.departureTime;
+    }
+
+    const notesCheck = sanitizePlainText(preferencesNotes, {
+      fieldLabel: 'Préférences et rythme',
+      maxLength: 950,
+      required: false,
+      example: 'Ex. : Rythme calme, hôtels en bord de lagune',
+    });
+    if (!notesCheck.valid) nextErrors.preferencesNotes = notesCheck.error;
+
+    if (Object.keys(nextErrors).length > 0) {
+      setCreateFormErrors(nextErrors);
+      const firstErr = Object.values(nextErrors)[0];
+      if (firstErr && onNotify) onNotify(firstErr);
+      return;
+    }
+    setCreateFormErrors({});
+
     setIsCreating(true);
     try {
       await onCreateFolder({
-        title: title.trim(),
+        title: titleCheck.value || title.trim(),
         countryCode,
         primaryCityId,
         startDate,
         endDate,
-        travelersCount: Math.max(1, Math.round(travelersCount)),
-        totalBudget: Math.max(0, Number(totalBudget)),
-        dailyBudget: Math.max(0, Number(dailyBudget)),
+        travelersCount: travCheck.travelersCount,
+        adultsCount: travCheck.adultsCount,
+        childrenCount: travCheck.childrenCount,
+        totalBudget: budgetCheck.totalBudget,
+        dailyBudget: budgetCheck.dailyBudget,
         currency: folderCurrency,
-        preferencesNotes: preferencesNotes.trim(),
+        preferencesNotes: notesCheck.value || '',
         ...(arrivalFlightTime ? { arrivalFlightTime } : {}),
         ...(returnFlightTime ? { returnFlightTime } : {}),
       });
@@ -1452,24 +1704,65 @@ export function JourneyHubView({
     }
   };
 
+  const activeFolderDaysCount = useMemo(() => {
+    if (!activeFolder) return 1;
+    return Math.max(
+      1,
+      computeStayInclusiveDays(activeFolder.startDate, activeFolder.endDate) || 1
+    );
+  }, [activeFolder]);
+
   const startBudgetEdit = () => {
     if (!activeFolder) return;
     setEditTotal(String(activeFolder.totalBudget));
-    setEditDaily(String(activeFolder.dailyBudget));
     setEditNotes(activeFolder.preferencesNotes);
+    setBudgetEditErrors({});
     setEditingBudget(true);
   };
 
   const handleSaveBudgetEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeFolder) return;
-    await onUpdateFolderBudget(
-      activeFolder.id,
-      Math.max(0, Number(editTotal) || 0),
-      Math.max(0, Number(editDaily) || 0),
-      editNotes.trim()
-    );
-    setEditingBudget(false);
+    if (!activeFolder || savingBudgetEdit) return;
+    const totalNum = Number(editTotal);
+    const dailyComputed = computeAutoDailyBudget(totalNum, activeFolderDaysCount);
+    const budgetCheck = validateBudgetCoherence({
+      totalBudget: totalNum,
+      dailyBudget: dailyComputed,
+      daysCount: activeFolderDaysCount,
+      travelersCount: activeFolder.travelersCount || 1,
+      currency: activeFolder.currency || 'XOF',
+      minPerTravelerDayXof: ciBudgetMinXof,
+      maxPerTravelerDayXof: ciBudgetMaxXof,
+    });
+    const notesCheck = sanitizePlainText(editNotes, {
+      fieldLabel: 'Notes dossier',
+      maxLength: 950,
+      required: false,
+    });
+    if (!budgetCheck.valid || !notesCheck.valid) {
+      setBudgetEditErrors({
+        totalBudget: budgetCheck.errors.totalBudget || budgetCheck.errors.dailyBudget,
+        notes: notesCheck.error,
+      });
+      return;
+    }
+    setSavingBudgetEdit(true);
+    try {
+      const result = await onUpdateFolderBudget(
+        activeFolder.id,
+        budgetCheck.totalBudget,
+        budgetCheck.dailyBudget,
+        notesCheck.value || ''
+      );
+      if (result && result.ok === false) {
+        setBudgetEditErrors({ general: result.error || 'Budget invalide.' });
+        return;
+      }
+      setBudgetEditErrors({});
+      setEditingBudget(false);
+    } finally {
+      setSavingBudgetEdit(false);
+    }
   };
 
   const folderReservations = useMemo(() => {
@@ -1643,6 +1936,7 @@ export function JourneyHubView({
           countryCode={selectedCountryCode}
           countrySetting={countrySetting}
           isSignedIn={false}
+          authUserUid={null}
           onRequireSignIn={onRequireSignIn}
           activeFolder={null}
           items={guestDraft.items}
@@ -1657,6 +1951,7 @@ export function JourneyHubView({
           }
           onDeleteItem={onDeleteGuestItem}
           onExportPdf={() => window.print()}
+          onRequestConciergeInterpreter={onRequestConciergeInterpreter}
         />
       </div>
     );
@@ -1686,6 +1981,51 @@ export function JourneyHubView({
           <span>Plus d’options</span>
         </button>
       </div>
+
+      {/* Explicit user choice when a previous folder exists for this signed-in account */}
+      {!activeFolder && resumableFolderCandidate && (
+        <section
+          data-testid="resume-folder-choice-banner"
+          className="no-print p-4 sm:p-5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-1 max-w-2xl">
+            <p className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
+              Dossier enregistré sur votre compte
+            </p>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Reprendre mon dossier du {resumableFolderCandidate.startDate} →{' '}
+              {resumableFolderCandidate.endDate} ?
+            </h2>
+            <p className="text-xs text-slate-700 dark:text-slate-300">
+              « {resumableFolderCandidate.title} » · Statut :{' '}
+              <strong>
+                {FOLDER_STATUS_LABELS[resumableFolderCandidate.status] ||
+                  resumableFolderCandidate.status}
+              </strong>
+              . Vous démarrez actuellement sur un nouveau dossier vide à l’étape 1.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSelectFolder(resumableFolderCandidate.id)}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
+            >
+              <ArrowRight className="w-4 h-4" />
+              <span>Reprendre ce dossier</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDismissResumePrompt?.();
+              }}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+            >
+              <span>Nouveau dossier</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Streamlined 3-Tab Sub-Navigation (Locked to Carnet Only when Completed — A5) */}
       {activeFolder && (
@@ -1783,7 +2123,7 @@ export function JourneyHubView({
                 {cleanAmaroWhatsapp.length >= 8 && (
                   <a
                     href={`https://wa.me/${cleanAmaroWhatsapp}?text=${encodeURIComponent(
-                      `Bonjour AMARO, j'ai une question concernant mon carnet « ${activeFolder.title} ».`
+                      `Bonjour AMARO, j'ai une question concernant mon carnet « ${activeFolder.title} » [Réf. dossier : ${activeFolder.id}].`
                     )}`}
                     target="_blank"
                     rel="noreferrer"
@@ -1795,7 +2135,7 @@ export function JourneyHubView({
                 )}
                 {amaroSupportEmail && (
                   <a
-                    href={`mailto:${amaroSupportEmail}?subject=${encodeURIComponent(`Carnet AMARO — ${activeFolder.title}`)}`}
+                    href={`mailto:${amaroSupportEmail}?subject=${encodeURIComponent(`Carnet AMARO — ${activeFolder.title} [Réf. dossier : ${activeFolder.id}]`)}`}
                     className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                   >
                     <span>E-mail AMARO</span>
@@ -1984,14 +2324,24 @@ export function JourneyHubView({
               <>
                 <button
                   type="button"
+                  disabled={!hasPaidBalance && !isCompletedLocked}
                   onClick={() => {
+                    if (!hasPaidBalance && !isCompletedLocked) return;
                     setSubTab('journal');
                     setShowOptionsDrawer(false);
                   }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 disabled:opacity-50"
                 >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Carnet souvenir ({logbookSummary.progressPct} %)</span>
+                  {hasPaidBalance || isCompletedLocked ? (
+                    <BookOpen className="w-3.5 h-3.5" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {hasPaidBalance || isCompletedLocked
+                      ? `Carnet souvenir (${logbookSummary.progressPct} %)`
+                      : 'Carnet souvenir (Après paiement)'}
+                  </span>
                 </button>
 
                 {!isCompletedLocked && (
@@ -2385,81 +2735,188 @@ export function JourneyHubView({
                   budgetBreakdown.effectiveFeeStatus
                 ) && (
                   <form onSubmit={(e) => void handleDeclareDossierFee(e)} className="space-y-2.5">
+                    {!canPayDossierFee && (
+                      <div className="p-3 rounded-xl bg-amber-100/80 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-xs text-amber-950 dark:text-amber-100 space-y-1">
+                        <p className="font-bold flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span>Paiement bloqué avant validation du récapitulatif</span>
+                        </p>
+                        <p>
+                          Renseignez votre arrivée et au moins 1 hébergement, puis cliquez sur « Confirmer mon récapitulatif et débloquer le paiement » à l’étape 5.
+                        </p>
+                      </div>
+                    )}
+                    {feeFormErrors.gate && (
+                      <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                        {feeFormErrors.gate}
+                      </p>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                      <select
-                        value={feePaymentMethod}
-                        onChange={(e) => setFeePaymentMethod(e.target.value)}
-                        className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      >
-                        {Array.from(
-                          new Set([
-                            ...(currentCountry.paymentMethods || []),
-                            'Virement bancaire',
-                            'Carte bancaire',
-                          ])
-                        ).map((pm) => (
-                          <option key={pm} value={pm}>
-                            {pm}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        required
-                        minLength={2}
-                        value={feePayerName}
-                        onChange={(e) => setFeePayerName(e.target.value)}
-                        placeholder="Nom du titulaire payeur *"
-                        className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      />
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                          Moyen de paiement
+                        </label>
+                        <select
+                          value={feePaymentMethod}
+                          onChange={(e) => setFeePaymentMethod(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                        >
+                          {Array.from(
+                            new Set([
+                              'Wave',
+                              ...(currentCountry.paymentMethods || []),
+                              'Virement bancaire',
+                              'Carte bancaire',
+                            ])
+                          ).map((pm) => (
+                            <option key={pm} value={pm}>
+                              {pm}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Votre numéro de téléphone *
+                        </label>
                         <input
                           type="tel"
                           required
                           value={feePayerPhone}
                           onChange={(e) => {
                             setFeePayerPhone(e.target.value);
-                            setIsPhoneVerified(false);
+                            if (feeFormErrors.payerPhone) {
+                              setFeeFormErrors((p) => ({ ...p, payerPhone: undefined }));
+                            }
                           }}
-                          placeholder={`Téléphone émetteur (${currentCountry.protocols?.dialingCode || '+...'})`}
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                          placeholder="Ex. +225 07 01 02 03 04"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
                         />
-                        <div className="flex items-center justify-between text-xs">
-                          {isPhoneVerified ? (
-                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>Numéro vérifié (OTP)</span>
-                            </span>
-                          ) : otpServiceAvailable ? (
-                            <button
-                              type="button"
-                              onClick={() => setShowOtpModal(true)}
-                              className="text-teal-700 dark:text-teal-400 font-semibold hover:underline"
-                            >
-                              Vérifier par OTP (WhatsApp / SMS)
-                            </button>
-                          ) : (
-                            <span className="text-slate-500 dark:text-slate-400">
-                              Confirmation WhatsApp manuelle lors du traitement Amaro
-                            </span>
+                        {feeFormErrors.payerPhone && (
+                          <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                            {feeFormErrors.payerPhone}
+                          </p>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Montant payé (FCFA) *
+                        </label>
+                        <NumericField
+                          min={budgetBreakdown.dossierFeeAmountXof}
+                          step={500}
+                          value={feePaidAmountXof}
+                          onValueChange={(v) => {
+                            setFeePaidAmountXof(v);
+                            if (feeFormErrors.paidAmount) {
+                              setFeeFormErrors((p) => ({ ...p, paidAmount: undefined }));
+                            }
+                          }}
+                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                        />
+                        {feeFormErrors.paidAmount && (
+                          <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                            {feeFormErrors.paidAmount}
+                          </p>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                          Nom du payeur (optionnel)
+                        </label>
+                        <input
+                          type="text"
+                          value={feePayerName}
+                          onChange={(e) => {
+                            setFeePayerName(e.target.value);
+                            if (feeFormErrors.payerName) {
+                              setFeeFormErrors((p) => ({ ...p, payerName: undefined }));
+                            }
+                          }}
+                          placeholder="Ex. Koné Awa"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                        />
+                        {feeFormErrors.payerName && (
+                          <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                            {feeFormErrors.payerName}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                        Preuve de paiement (choisissez une des deux options) *
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            Option A : Capture d’écran du paiement
+                          </label>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleProofFileChange(e.target.files?.[0] || null)}
+                            className="w-full text-xs file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-teal-700 file:text-white file:font-semibold"
+                          />
+                          {feeProofBusy && (
+                            <p className="text-[11px] text-slate-500">Préparation de la capture...</p>
+                          )}
+                          {feeProofImageDataUrl && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <img
+                                src={feeProofImageDataUrl}
+                                alt="Capture de paiement"
+                                className="w-12 h-12 rounded-lg object-cover border border-slate-300"
+                              />
+                              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold truncate max-w-[160px]">
+                                {feeProofFileName || 'Capture prête'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleProofFileChange(null)}
+                                className="text-[11px] text-rose-600 underline"
+                              >
+                                Retirer
+                              </button>
+                            </div>
                           )}
                         </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            Option B : Référence de paiement
+                          </label>
+                          <input
+                            type="text"
+                            value={feeTxRef}
+                            onChange={(e) => {
+                              setFeeTxRef(e.target.value);
+                              if (feeFormErrors.txRef) {
+                                setFeeFormErrors((p) => ({ ...p, txRef: undefined }));
+                              }
+                            }}
+                            placeholder="Ex. WAVE-CI-849201"
+                            className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                          />
+                        </div>
                       </div>
-                      <input
-                        type="text"
-                        required
-                        minLength={4}
-                        value={feeTxRef}
-                        onChange={(e) => setFeeTxRef(e.target.value)}
-                        placeholder="Référence transaction Mobile Money *"
-                        className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
-                      />
+                      {feeFormErrors.txRef && (
+                        <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          {feeFormErrors.txRef}
+                        </p>
+                      )}
                     </div>
+
                     <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
                       <input
                         type="checkbox"
                         checked={acceptedCgvForFee}
-                        onChange={(e) => setAcceptedCgvForFee(e.target.checked)}
+                        onChange={(e) => {
+                          setAcceptedCgvForFee(e.target.checked);
+                          if (feeFormErrors.cgv) {
+                            setFeeFormErrors((p) => ({ ...p, cgv: undefined }));
+                          }
+                        }}
                         className="mt-0.5"
                       />
                       <span>
@@ -2482,14 +2939,17 @@ export function JourneyHubView({
                         avant tout versement.
                       </span>
                     </label>
+                    {feeFormErrors.cgv && (
+                      <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                        {feeFormErrors.cgv}
+                      </p>
+                    )}
                     <button
                       type="submit"
-                      disabled={!acceptedCgvForFee || declaringFee}
-                      className="px-4 py-2 rounded-lg bg-[#0B192C] text-white text-xs font-bold disabled:opacity-50"
+                      disabled={!acceptedCgvForFee || declaringFee || !canPayDossierFee}
+                      className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0B192C] text-white text-xs font-bold disabled:opacity-50"
                     >
-                      {declaringFee
-                        ? 'Transmission...'
-                        : 'Déclarer mon règlement des frais de dossier'}
+                      {declaringFee ? 'Transmission...' : 'Valider'}
                     </button>
                   </form>
                 )}
@@ -2546,16 +3006,50 @@ export function JourneyHubView({
 
               {onAddFolderExpense && (
                 <form
+                  noValidate
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    if (!expLabel.trim()) return;
-                    await onAddFolderExpense({
-                      label: expLabel.trim(),
-                      category: expCategory,
-                      amount: Math.max(0, Number(expAmount) || 0),
-                      currency: activeFolder.currency,
-                      date: expDate,
+                    const nextExpErrors: typeof expenseFormErrors = {};
+                    const labelCheck = sanitizePlainText(expLabel, {
+                      fieldLabel: 'Libellé de la dépense',
+                      minLength: 2,
+                      maxLength: 140,
+                      required: true,
+                      example: 'Ex. : Déjeuner maquis',
                     });
+                    if (!labelCheck.valid) nextExpErrors.label = labelCheck.error;
+
+                    const amountCheck = validatePositiveExpenseAmount(
+                      expAmount,
+                      activeFolder.currency,
+                      activeFolder.totalBudget
+                    );
+                    if (!amountCheck.valid) nextExpErrors.amount = amountCheck.error;
+
+                    const dateCheck = validateDateWithinStayOrFuture({
+                      date: expDate,
+                      stayStartDate: activeFolder.startDate,
+                      stayEndDate: activeFolder.endDate,
+                    });
+                    if (!dateCheck.valid) nextExpErrors.date = dateCheck.error;
+
+                    if (Object.keys(nextExpErrors).length > 0) {
+                      setExpenseFormErrors(nextExpErrors);
+                      return;
+                    }
+                    setExpenseFormErrors({});
+
+                    const res = await onAddFolderExpense({
+                      label: labelCheck.value || expLabel.trim(),
+                      category: expCategory,
+                      amount: amountCheck.value || 0,
+                      currency: activeFolder.currency,
+                      date: dateCheck.value || expDate,
+                    });
+                    if (res && res.ok === false) {
+                      setExpenseFormErrors({ general: res.error || 'Dépense refusée par le serveur.' });
+                      return;
+                    }
                     setExpLabel('');
                   }}
                   className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5"
@@ -2563,15 +3057,31 @@ export function JourneyHubView({
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
                     Saisir une dépense réelle sur place ({folderExpenses.length} enregistrée(s))
                   </h3>
+                  {expenseFormErrors.general && (
+                    <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                      {expenseFormErrors.general}
+                    </p>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                    <input
-                      type="text"
-                      required
-                      value={expLabel}
-                      onChange={(e) => setExpLabel(e.target.value)}
-                      placeholder="Ex. : Déjeuner maquis"
-                      className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                    />
+                    <div className="sm:col-span-2 space-y-1">
+                      <input
+                        type="text"
+                        required
+                        maxLength={140}
+                        value={expLabel}
+                        onChange={(e) => {
+                          setExpLabel(e.target.value);
+                          if (expenseFormErrors.label) setExpenseFormErrors((p) => ({ ...p, label: undefined }));
+                        }}
+                        placeholder="Ex. : Déjeuner maquis"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                      {expenseFormErrors.label && (
+                        <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          {expenseFormErrors.label}
+                        </p>
+                      )}
+                    </div>
                     <select
                       value={expCategory}
                       onChange={(e) => setExpCategory(e.target.value as ServiceCategory)}
@@ -2583,20 +3093,42 @@ export function JourneyHubView({
                         </option>
                       ))}
                     </select>
-                    <NumericField
-                      min={0}
-                      value={expAmount}
-                      onValueChange={(v) => setExpAmount(v)}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
-                    />
+                    <div className="space-y-1">
+                      <NumericField
+                        min={1}
+                        value={expAmount}
+                        onValueChange={(v) => {
+                          setExpAmount(v);
+                          if (expenseFormErrors.amount) setExpenseFormErrors((p) => ({ ...p, amount: undefined }));
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                      />
+                      {expenseFormErrors.amount && (
+                        <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          {expenseFormErrors.amount}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <input
-                      type="date"
-                      value={expDate}
-                      onChange={(e) => setExpDate(e.target.value)}
-                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
-                    />
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <input
+                        type="date"
+                        min={activeFolder.startDate || getTodayIso()}
+                        max={activeFolder.endDate}
+                        value={expDate}
+                        onChange={(e) => {
+                          setExpDate(e.target.value);
+                          if (expenseFormErrors.date) setExpenseFormErrors((p) => ({ ...p, date: undefined }));
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                      />
+                      {expenseFormErrors.date && (
+                        <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          {expenseFormErrors.date}
+                        </p>
+                      )}
+                    </div>
                     <button
                       type="submit"
                       className="px-3.5 py-1.5 rounded-lg bg-[#0B192C] text-white text-xs font-bold"
@@ -2737,12 +3269,20 @@ export function JourneyHubView({
               <input
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  if (createFormErrors.title) setCreateFormErrors((p) => ({ ...p, title: undefined }));
+                }}
                 required
                 minLength={2}
                 maxLength={130}
                 className="w-full min-h-[44px] px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
+              {createFormErrors.title && (
+                <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.title}
+                </p>
+              )}
             </div>
 
             <div>
@@ -2787,11 +3327,24 @@ export function JourneyHubView({
               </label>
               <input
                 type="date"
+                min={minAllowedArrivalIso}
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  const nextStart = e.target.value;
+                  setStartDate(nextStart);
+                  if (endDate <= nextStart) {
+                    setEndDate(addDaysIso(nextStart, 1));
+                  }
+                  setCreateFormErrors((p) => ({ ...p, startDate: undefined, endDate: undefined }));
+                }}
                 required
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
+              {createFormErrors.startDate && (
+                <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.startDate}
+                </p>
+              )}
             </div>
 
             <div>
@@ -2800,51 +3353,113 @@ export function JourneyHubView({
               </label>
               <input
                 type="date"
+                min={addDaysIso(startDate || minAllowedArrivalIso, 1)}
+                max={addDaysIso(startDate || minAllowedArrivalIso, maxStayNights)}
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setCreateFormErrors((p) => ({ ...p, endDate: undefined }));
+                }}
                 required
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
+              {createFormErrors.endDate && (
+                <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.endDate}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Adultes (min. 1)
+                  </label>
+                  <NumericField
+                    min={1}
+                    max={maxTravelers}
+                    value={adultsCount}
+                    onValueChange={(v) => {
+                      const nextAdults = Math.max(1, Math.round(v));
+                      setAdultsCount(nextAdults);
+                      setTravelersCount(nextAdults + Math.max(0, childrenCount));
+                      setCreateFormErrors((p) => ({
+                        ...p,
+                        adultsCount: undefined,
+                        travelersCount: undefined,
+                      }));
+                    }}
+                    required
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Enfants
+                  </label>
+                  <NumericField
+                    min={0}
+                    max={maxTravelers - 1}
+                    value={childrenCount}
+                    onValueChange={(v) => {
+                      const nextChildren = Math.max(0, Math.round(v));
+                      setChildrenCount(nextChildren);
+                      setTravelersCount(Math.max(1, adultsCount) + nextChildren);
+                      setCreateFormErrors((p) => ({
+                        ...p,
+                        childrenCount: undefined,
+                        travelersCount: undefined,
+                      }));
+                    }}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 font-mono">
+                Total : <strong>{travelersCount}</strong> voyageur(s) (max {maxTravelers})
+              </p>
+              {(createFormErrors.travelersCount ||
+                createFormErrors.adultsCount ||
+                createFormErrors.childrenCount) && (
+                <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.travelersCount ||
+                    createFormErrors.adultsCount ||
+                    createFormErrors.childrenCount}
+                </p>
+              )}
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Voyageurs
+                Budget total du séjour (champ de référence · {folderCurrency})
               </label>
               <NumericField
                 min={1}
-                max={50}
-                value={travelersCount}
-                onValueChange={(v) => setTravelersCount(v)}
-                required
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Budget global prévu
-              </label>
-              <NumericField
-                min={0}
                 value={totalBudget}
-                onValueChange={(v) => setTotalBudget(v)}
+                onValueChange={(v) => {
+                  setTotalBudget(v);
+                  if (createFormErrors.totalBudget) {
+                    setCreateFormErrors((p) => ({ ...p, totalBudget: undefined }));
+                  }
+                }}
                 required
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
+              {createFormErrors.totalBudget && (
+                <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.totalBudget}
+                </p>
+              )}
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Budget journalier cible
+                Budget par jour (calculé automatiquement)
               </label>
-              <NumericField
-                min={0}
-                value={dailyBudget}
-                onValueChange={(v) => setDailyBudget(v)}
-                required
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-              />
+              <div className="w-full min-h-[44px] px-3 py-2.5 text-xs font-mono bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200">
+                {computedDailyBudget.toLocaleString('fr-FR')} {folderCurrency} / jour ({createStayDaysCount} jours)
+              </div>
             </div>
 
             <div>
@@ -2900,20 +3515,36 @@ export function JourneyHubView({
               <input
                 type="time"
                 value={arrivalFlightTime}
-                onChange={(e) => setArrivalFlightTime(e.target.value)}
+                onChange={(e) => {
+                  setArrivalFlightTime(e.target.value);
+                  setCreateFormErrors((p) => ({ ...p, arrivalFlightTime: undefined }));
+                }}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
+              {createFormErrors.arrivalFlightTime && (
+                <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.arrivalFlightTime}
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Heure du vol retour prévue (optionnel, ex. 21:15)
+                Heure du vol retour prévue (optionnel, ex. 18:30)
               </label>
               <input
                 type="time"
                 value={returnFlightTime}
-                onChange={(e) => setReturnFlightTime(e.target.value)}
+                onChange={(e) => {
+                  setReturnFlightTime(e.target.value);
+                  setCreateFormErrors((p) => ({ ...p, returnFlightTime: undefined }));
+                }}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
+              {createFormErrors.returnFlightTime && (
+                <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {createFormErrors.returnFlightTime}
+                </p>
+              )}
             </div>
           </div>
 
@@ -2924,10 +3555,20 @@ export function JourneyHubView({
             <input
               type="text"
               value={preferencesNotes}
-              onChange={(e) => setPreferencesNotes(e.target.value)}
+              onChange={(e) => {
+                setPreferencesNotes(e.target.value);
+                if (createFormErrors.preferencesNotes) {
+                  setCreateFormErrors((p) => ({ ...p, preferencesNotes: undefined }));
+                }
+              }}
               maxLength={950}
               className="w-full min-h-[44px] px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
             />
+            {createFormErrors.preferencesNotes && (
+              <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                {createFormErrors.preferencesNotes}
+              </p>
+            )}
           </div>
 
           <button
@@ -3031,6 +3672,7 @@ export function JourneyHubView({
           countryCode={selectedCountryCode}
           countrySetting={countrySetting}
           isSignedIn={isSignedIn}
+          authUserUid={authUserUid}
           onRequireSignIn={onRequireSignIn}
           activeFolder={activeFolder}
           items={folderItems}
@@ -3050,12 +3692,14 @@ export function JourneyHubView({
               ? (payload) => onUpdateFolderDatesOrCity(activeFolder.id, payload)
               : undefined
           }
+          onConfirmFolderRecap={onConfirmFolderRecap}
           onSubmitPlannedItems={onSubmitPlannedItems}
           onOpenReservationsTab={() => setSubTab('reservations')}
           onOpenJournalTab={() => setSubTab('journal')}
           onExportPdf={() => window.print()}
           forcedStepRequest={guidedStepRequest}
           lastValidatedStage={lastValidatedStage}
+          onRequestConciergeInterpreter={onRequestConciergeInterpreter}
           dossierFeeSection={
             activeFolder ? (
               <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800/70 space-y-3.5">
@@ -3126,9 +3770,19 @@ export function JourneyHubView({
                   budgetBreakdown.effectiveFeeStatus
                 ) && (
                   <form onSubmit={(e) => void handleDeclareDossierFee(e)} className="space-y-3">
+                    {!canPayDossierFee && (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                        <strong>Étape requise :</strong> validez le récapitulatif complet ci-dessus (arrivée + au moins 1 hébergement) pour activer ce règlement.
+                      </div>
+                    )}
+                    {feeFormErrors.gate && (
+                      <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                        {feeFormErrors.gate}
+                      </p>
+                    )}
                     {!gatewayStatus?.configured && (
                       <p className="text-xs text-slate-600 dark:text-slate-300">
-                        1. Envoyez {formatMoney(budgetBreakdown.dossierFeeAmountXof, 'XOF')} via Wave, Orange Money ou MTN, puis 2. remplissez ces 4 informations pour confirmer :
+                        1. Envoyez {formatMoney(budgetBreakdown.dossierFeeAmountXof, 'XOF')} via Wave, Orange Money ou MTN, puis 2. saisissez votre numéro, le montant payé et votre preuve de paiement (capture d’écran ou référence) :
                       </p>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -3143,6 +3797,7 @@ export function JourneyHubView({
                         >
                           {Array.from(
                             new Set([
+                              'Wave',
                               ...(currentCountry.paymentMethods || []),
                               'Virement bancaire',
                               'Carte bancaire',
@@ -3154,23 +3809,9 @@ export function JourneyHubView({
                           ))}
                         </select>
                       </div>
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                          Votre nom complet *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          minLength={2}
-                          value={feePayerName}
-                          onChange={(e) => setFeePayerName(e.target.value)}
-                          placeholder="Ex. Kouadio Yao"
-                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                        />
-                      </div>
                       <div className="space-y-1">
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                          Votre téléphone *
+                          Votre numéro de téléphone *
                         </label>
                         <input
                           type="tel"
@@ -3178,48 +3819,138 @@ export function JourneyHubView({
                           value={feePayerPhone}
                           onChange={(e) => {
                             setFeePayerPhone(e.target.value);
-                            setIsPhoneVerified(false);
+                            if (feeFormErrors.payerPhone) {
+                              setFeeFormErrors((p) => ({ ...p, payerPhone: undefined }));
+                            }
                           }}
-                          placeholder={`Ex. ${currentCountry.protocols?.dialingCode || '+225'} 07...`}
+                          placeholder="Ex. +225 07 01 02 03 04"
                           className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
                         />
-                        <div className="text-xs">
-                          {isPhoneVerified ? (
-                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>Numéro vérifié</span>
-                            </span>
-                          ) : otpServiceAvailable ? (
-                            <button
-                              type="button"
-                              onClick={() => setShowOtpModal(true)}
-                              className="text-teal-700 dark:text-teal-400 font-semibold hover:underline"
-                            >
-                              Recevoir un code SMS/WhatsApp
-                            </button>
-                          ) : null}
-                        </div>
+                        {feeFormErrors.payerPhone && (
+                          <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                            {feeFormErrors.payerPhone}
+                          </p>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Montant payé (FCFA) *
+                        </label>
+                        <NumericField
+                          min={budgetBreakdown.dossierFeeAmountXof}
+                          step={500}
+                          value={feePaidAmountXof}
+                          onValueChange={(v) => {
+                            setFeePaidAmountXof(v);
+                            if (feeFormErrors.paidAmount) {
+                              setFeeFormErrors((p) => ({ ...p, paidAmount: undefined }));
+                            }
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                        />
+                        {feeFormErrors.paidAmount && (
+                          <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                            {feeFormErrors.paidAmount}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                          Code reçu par SMS *
+                          Votre nom (optionnel)
                         </label>
                         <input
                           type="text"
-                          required
-                          minLength={4}
-                          value={feeTxRef}
-                          onChange={(e) => setFeeTxRef(e.target.value)}
-                          placeholder="Ex. TXN-849201"
-                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                          value={feePayerName}
+                          onChange={(e) => {
+                            setFeePayerName(e.target.value);
+                            if (feeFormErrors.payerName) {
+                              setFeeFormErrors((p) => ({ ...p, payerName: undefined }));
+                            }
+                          }}
+                          placeholder="Ex. Kouadio Yao"
+                          className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                         />
+                        {feeFormErrors.payerName && (
+                          <p className="mt-1 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                            {feeFormErrors.payerName}
+                          </p>
+                        )}
                       </div>
                     </div>
+
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                        Preuve de paiement (capture d’écran OU référence) *
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            Capture d’écran du reçu
+                          </label>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleProofFileChange(e.target.files?.[0] || null)}
+                            className="w-full text-xs file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-teal-700 file:text-white file:font-semibold"
+                          />
+                          {feeProofBusy && (
+                            <p className="text-[11px] text-slate-500">Préparation de la capture...</p>
+                          )}
+                          {feeProofImageDataUrl && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <img
+                                src={feeProofImageDataUrl}
+                                alt="Capture de paiement"
+                                className="w-12 h-12 rounded-lg object-cover border border-slate-300"
+                              />
+                              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold truncate max-w-[160px]">
+                                {feeProofFileName || 'Capture prête'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleProofFileChange(null)}
+                                className="text-[11px] text-rose-600 underline"
+                              >
+                                Retirer
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            Ou référence de paiement
+                          </label>
+                          <input
+                            type="text"
+                            value={feeTxRef}
+                            onChange={(e) => {
+                              setFeeTxRef(e.target.value);
+                              if (feeFormErrors.txRef) {
+                                setFeeFormErrors((p) => ({ ...p, txRef: undefined }));
+                              }
+                            }}
+                            placeholder="Ex. WAVE-CI-849201"
+                            className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+                      {feeFormErrors.txRef && (
+                        <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          {feeFormErrors.txRef}
+                        </p>
+                      )}
+                    </div>
+
                     <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300">
                       <input
                         type="checkbox"
                         checked={acceptedCgvForFee}
-                        onChange={(e) => setAcceptedCgvForFee(e.target.checked)}
+                        onChange={(e) => {
+                          setAcceptedCgvForFee(e.target.checked);
+                          if (feeFormErrors.cgv) {
+                            setFeeFormErrors((p) => ({ ...p, cgv: undefined }));
+                          }
+                        }}
                         className="mt-0.5"
                       />
                       <span>
@@ -3242,11 +3973,16 @@ export function JourneyHubView({
                         .
                       </span>
                     </label>
+                    {feeFormErrors.cgv && (
+                      <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                        {feeFormErrors.cgv}
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       {gatewayStatus?.configured && (
                         <button
                           type="button"
-                          disabled={!acceptedCgvForFee || onlineFeeCheckoutBusy}
+                          disabled={!acceptedCgvForFee || onlineFeeCheckoutBusy || !canPayDossierFee}
                           onClick={() => void handleStartOnlineDossierFeeCheckout()}
                           className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50"
                         >
@@ -3260,12 +3996,10 @@ export function JourneyHubView({
                       )}
                       <button
                         type="submit"
-                        disabled={!acceptedCgvForFee || declaringFee}
+                        disabled={!acceptedCgvForFee || declaringFee || !canPayDossierFee}
                         className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0B192C] text-white text-xs font-bold disabled:opacity-50"
                       >
-                        {declaringFee
-                          ? 'Enregistrement...'
-                          : 'Confirmer mon versement'}
+                        {declaringFee ? 'Enregistrement...' : 'Valider'}
                       </button>
                     </div>
                   </form>
@@ -3304,67 +4038,95 @@ export function JourneyHubView({
                     {formatMoney(activeFolder.dailyBudget, activeFolder.currency)}
                   </strong>
                 </span>
-                <button
-                  type="button"
-                  onClick={startBudgetEdit}
-                  className="min-h-[44px] px-3 py-1 font-semibold text-[#0B192C] dark:text-amber-400 bg-slate-100 dark:bg-slate-800 rounded-lg"
-                >
-                  Ajuster
-                </button>
+                {!isFolderReadOnly && (
+                  <button
+                    type="button"
+                    onClick={startBudgetEdit}
+                    className="min-h-[44px] px-3 py-1 font-semibold text-[#0B192C] dark:text-amber-400 bg-slate-100 dark:bg-slate-800 rounded-lg"
+                  >
+                    Ajuster
+                  </button>
+                )}
               </div>
             </div>
 
-            {editingBudget && (
+            {!isFolderReadOnly && editingBudget && (
               <form
-                onSubmit={handleSaveBudgetEdit}
-                className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+                onSubmit={(e) => void handleSaveBudgetEdit(e)}
+                className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3"
               >
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Budget global ({activeFolder.currency})
-                  </label>
-                  <NumericField
-                    min={0}
-                    value={Number(editTotal) || 0}
-                    onValueChange={(v) => setEditTotal(String(v))}
-                    className="w-full min-h-[44px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Budget journalier ({activeFolder.currency})
-                  </label>
-                  <NumericField
-                    min={0}
-                    value={Number(editDaily) || 0}
-                    onValueChange={(v) => setEditDaily(String(v))}
-                    className="w-full min-h-[44px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Notes dossier</label>
-                  <input
-                    type="text"
-                    value={editNotes}
-                    onChange={(e) => setEditNotes(e.target.value)}
-                    maxLength={950}
-                    className="w-full min-h-[44px] px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="submit"
-                    className="min-h-[44px] px-4 py-1.5 text-xs font-semibold text-white bg-[#0B192C] rounded-lg"
-                  >
-                    Sauvegarder
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingBudget(false)}
-                    className="min-h-[44px] px-3 py-1.5 text-xs text-slate-500"
-                  >
-                    Annuler
-                  </button>
+                {budgetEditErrors.general && (
+                  <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    {budgetEditErrors.general}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-start">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      Budget global (référence · {activeFolder.currency})
+                    </label>
+                    <NumericField
+                      min={1}
+                      value={Number(editTotal) || 0}
+                      onValueChange={(v) => {
+                        setEditTotal(String(v));
+                        if (budgetEditErrors.totalBudget) {
+                          setBudgetEditErrors((p) => ({ ...p, totalBudget: undefined, general: undefined }));
+                        }
+                      }}
+                      className="w-full min-h-[44px] px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    {budgetEditErrors.totalBudget && (
+                      <p className="mt-1 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                        {budgetEditErrors.totalBudget}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      Budget par jour (calculé auto · {activeFolder.currency})
+                    </label>
+                    <div className="w-full min-h-[44px] px-3 py-2.5 text-xs font-mono bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200">
+                      {computeAutoDailyBudget(Number(editTotal) || 0, activeFolderDaysCount).toLocaleString('fr-FR')}{' '}
+                      {activeFolder.currency}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Notes dossier</label>
+                    <input
+                      type="text"
+                      value={editNotes}
+                      onChange={(e) => {
+                        setEditNotes(e.target.value);
+                        if (budgetEditErrors.notes) {
+                          setBudgetEditErrors((p) => ({ ...p, notes: undefined }));
+                        }
+                      }}
+                      maxLength={950}
+                      className="w-full min-h-[44px] px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    {budgetEditErrors.notes && (
+                      <p className="mt-1 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                        {budgetEditErrors.notes}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex gap-2 sm:pt-5">
+                    <button
+                      type="submit"
+                      disabled={savingBudgetEdit}
+                      className="min-h-[44px] px-4 py-1.5 text-xs font-semibold text-white bg-[#0B192C] rounded-lg disabled:opacity-50"
+                    >
+                      {savingBudgetEdit ? 'Enregistrement...' : 'Sauvegarder'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingBudget(false)}
+                      className="min-h-[44px] px-3 py-1.5 text-xs text-slate-500"
+                    >
+                      Annuler
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -3386,11 +4148,11 @@ export function JourneyHubView({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* 1. À PAYER MAINTENANT */}
+                {/* 1. À PAYER EN LIGNE */}
                 <div className="p-4 rounded-xl bg-slate-800/80 border border-slate-700/80 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                      À PAYER MAINTENANT
+                      À PAYER EN LIGNE
                     </span>
                     <strong className="font-mono text-xl sm:text-2xl font-bold text-white">
                       {formatMoney(globalJourneyPaymentTotals.payNowTotal, globalJourneyPaymentTotals.targetCur)}
@@ -3398,7 +4160,7 @@ export function JourneyHubView({
                   </div>
 
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Hôtel + Transport + Caution Restaurant + Frais de dossier (20 000 FCFA déductibles) + Frais de service Amaro.
+                    Transport + Hébergement + {CLIENT_TAXES_AND_FEES_LABEL} (réglés une seule fois par dossier).
                   </p>
 
                   <div className="space-y-1.5 pt-2 border-t border-slate-700/60 text-xs font-mono text-slate-300">
@@ -3410,37 +4172,14 @@ export function JourneyHubView({
                       <span className="font-sans text-slate-400">Transports :</span>
                       <span>{formatMoney(globalJourneyPaymentTotals.transportTotal, globalJourneyPaymentTotals.targetCur)}</span>
                     </div>
-                    {(globalJourneyPaymentTotals.restaurantCautionTotal > 0 || globalJourneyPaymentTotals.restaurantFixedMenuTotal > 0) && (
-                      <div className="flex justify-between">
-                        <span className="font-sans text-slate-400">Caution / Menus Restaurant :</span>
-                        <span>
-                          {formatMoney(
-                            globalJourneyPaymentTotals.restaurantCautionTotal + globalJourneyPaymentTotals.restaurantFixedMenuTotal,
-                            globalJourneyPaymentTotals.targetCur
-                          )}
-                        </span>
-                      </div>
-                    )}
-                    {globalJourneyPaymentTotals.guideDepositTotal > 0 && (
-                      <div className="flex justify-between">
-                        <span className="font-sans text-slate-400">Acomptes Guides / Sites (30%) :</span>
-                        <span>{formatMoney(globalJourneyPaymentTotals.guideDepositTotal, globalJourneyPaymentTotals.targetCur)}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between">
-                      <span className="font-sans text-slate-400">Frais de dossier déductibles :</span>
-                      <span>
+                    <div className="flex justify-between gap-2">
+                      <span className="font-sans text-slate-400">{CLIENT_TAXES_AND_FEES_LABEL} :</span>
+                      <span className="shrink-0">
                         {globalJourneyPaymentTotals.dossierFeeAlreadyValidated
                           ? '0 (déjà validés)'
                           : formatMoney(globalJourneyPaymentTotals.dossierFeeToPayNow, globalJourneyPaymentTotals.targetCur)}
                       </span>
                     </div>
-                    {globalJourneyPaymentTotals.amaroFeesTotal > 0 && (
-                      <div className="flex justify-between text-amber-300 font-semibold">
-                        <span className="font-sans">Frais de service Amaro :</span>
-                        <span>{formatMoney(globalJourneyPaymentTotals.amaroFeesTotal, globalJourneyPaymentTotals.targetCur)}</span>
-                      </div>
-                    )}
                   </div>
                 </div>
 
@@ -3458,23 +4197,25 @@ export function JourneyHubView({
                   </div>
 
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Repas restaurant selon choix + 70% Guide et entrées sites restant.
+                    Restauration et visites sont réservées pour vous : vous réglez directement sur place.
                   </p>
 
                   <div className="space-y-1.5 pt-2 border-t border-slate-700/60 text-xs font-mono text-slate-300">
+                    {globalJourneyPaymentTotals.visitOnSiteTotal > 0 && (
+                      <div className="flex justify-between">
+                        <span className="font-sans text-slate-400">Visites &amp; guides (tarif convenu) :</span>
+                        <span>{formatMoney(globalJourneyPaymentTotals.visitOnSiteTotal, globalJourneyPaymentTotals.targetCur)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
-                      <span className="font-sans text-slate-400">70% restant Guides / Sites :</span>
-                      <span>{formatMoney(globalJourneyPaymentTotals.guideOnSiteTotal, globalJourneyPaymentTotals.targetCur)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-sans text-slate-400">Repas Restaurant selon choix :</span>
+                      <span className="font-sans text-slate-400">Restauration :</span>
                       <span className="font-sans text-xs text-slate-300">
-                        À la carte (caution de 5 000 FCFA déduite sur place)
+                        Selon ce que vous consommez sur place
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="font-sans text-slate-400">Boissons &amp; Extras :</span>
-                      <span className="font-sans text-xs text-slate-300">Directement sur place</span>
+                      <span className="font-sans text-slate-400">Visites &amp; Activités :</span>
+                      <span className="font-sans text-xs text-slate-300">Selon tarif convenu avec le prestataire</span>
                     </div>
                   </div>
                 </div>
@@ -3726,102 +4467,139 @@ export function JourneyHubView({
                                 </p>
                               </div>
 
-                              <div className="flex items-center gap-1">
-                                {onUpdateJourneyItem && (
+                              {!isFolderReadOnly && (
+                                <div className="flex items-center gap-1">
+                                  {onUpdateJourneyItem && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isEditingStep) {
+                                          setEditingStepId(null);
+                                        } else {
+                                          setEditingStepId(it.id);
+                                          setStepEditDate(it.date);
+                                          setStepEditTime(it.startTime);
+                                          setStepEditNotes(it.notes || '');
+                                        }
+                                      }}
+                                      aria-label="Modifier la date ou l'horaire de l'étape"
+                                      className="min-h-[44px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B192C] dark:hover:text-amber-400 rounded-lg"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                      <span className="hidden sm:inline">
+                                        {isEditingStep ? 'Fermer' : 'Décaler'}
+                                      </span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      if (isEditingStep) {
-                                        setEditingStepId(null);
-                                      } else {
-                                        setEditingStepId(it.id);
-                                        setStepEditDate(it.date);
-                                        setStepEditTime(it.startTime);
-                                        setStepEditNotes(it.notes || '');
-                                      }
-                                    }}
-                                    aria-label="Modifier la date ou l'horaire de l'étape"
-                                    className="min-h-[44px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0B192C] dark:hover:text-amber-400 rounded-lg"
+                                    onClick={() => void onDeleteJourneyItem(it.id)}
+                                    aria-label="Retirer de l'agenda"
+                                    className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg"
                                   >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                    <span className="hidden sm:inline">
-                                      {isEditingStep ? 'Fermer' : 'Décaler'}
-                                    </span>
+                                    <Trash2 className="w-4 h-4" />
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => void onDeleteJourneyItem(it.id)}
-                                  aria-label="Retirer de l'agenda"
-                                  className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center text-slate-400 hover:text-red-600 rounded-lg"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
+                                </div>
+                              )}
                             </div>
 
-                            {isEditingStep && onUpdateJourneyItem && (
+                            {!isFolderReadOnly && isEditingStep && onUpdateJourneyItem && (
                               <form
                                 onSubmit={async (e) => {
                                   e.preventDefault();
+                                  const dateCheck = validateDateWithinStayOrFuture({
+                                    date: stepEditDate,
+                                    stayStartDate: activeFolder?.startDate,
+                                    stayEndDate: activeFolder?.endDate,
+                                  });
+                                  const timeCheck = validateTimeHhMm(stepEditTime, 'Nouvel horaire');
+                                  const noteCheck = sanitizePlainText(stepEditNotes, {
+                                    fieldLabel: 'Option / note',
+                                    maxLength: 580,
+                                    required: false,
+                                  });
+                                  const err = dateCheck.error || timeCheck.error || noteCheck.error;
+                                  if (err) {
+                                    setStepEditError(err);
+                                    return;
+                                  }
+                                  setStepEditError('');
                                   setSavingStepEdit(true);
                                   try {
                                     await onUpdateJourneyItem(
                                       it,
-                                      stepEditDate,
-                                      stepEditTime,
-                                      stepEditNotes.trim()
+                                      dateCheck.value || stepEditDate,
+                                      timeCheck.value || stepEditTime,
+                                      noteCheck.value || ''
                                     );
                                     setEditingStepId(null);
                                   } finally {
                                     setSavingStepEdit(false);
                                   }
                                 }}
-                                className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
+                                className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2"
                               >
-                                <div>
-                                  <label className="block text-xs font-medium mb-1">
-                                    Nouvelle date
-                                  </label>
-                                  <input
-                                    type="date"
-                                    value={stepEditDate}
-                                    onChange={(e) => setStepEditDate(e.target.value)}
-                                    required
-                                    className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                                  />
+                                {stepEditError && (
+                                  <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                                    {stepEditError}
+                                  </p>
+                                )}
+                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                                  <div>
+                                    <label className="block text-xs font-medium mb-1">
+                                      Nouvelle date
+                                    </label>
+                                    <input
+                                      type="date"
+                                      min={activeFolder?.startDate || getTodayIso()}
+                                      max={activeFolder?.endDate}
+                                      value={stepEditDate}
+                                      onChange={(e) => {
+                                        setStepEditDate(e.target.value);
+                                        setStepEditError('');
+                                      }}
+                                      required
+                                      className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-xs font-medium mb-1">
+                                      Nouvel horaire
+                                    </label>
+                                    <input
+                                      type="time"
+                                      value={stepEditTime}
+                                      onChange={(e) => {
+                                        setStepEditTime(e.target.value);
+                                        setStepEditError('');
+                                      }}
+                                      required
+                                      className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-xs font-medium mb-1">
+                                      Option / note
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={stepEditNotes}
+                                      onChange={(e) => {
+                                        setStepEditNotes(e.target.value);
+                                        setStepEditError('');
+                                      }}
+                                      maxLength={580}
+                                      className="w-full min-h-[44px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                    />
+                                  </div>
+                                  <button
+                                    type="submit"
+                                    disabled={savingStepEdit}
+                                    className="min-h-[44px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-teal-500 dark:text-slate-950 rounded-lg"
+                                  >
+                                    {savingStepEdit ? 'Vérification...' : 'Revalider l’étape'}
+                                  </button>
                                 </div>
-                                <div>
-                                  <label className="block text-xs font-medium mb-1">
-                                    Nouvel horaire
-                                  </label>
-                                  <input
-                                    type="time"
-                                    value={stepEditTime}
-                                    onChange={(e) => setStepEditTime(e.target.value)}
-                                    required
-                                    className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="block text-xs font-medium mb-1">
-                                    Option / note
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={stepEditNotes}
-                                    onChange={(e) => setStepEditNotes(e.target.value)}
-                                    maxLength={580}
-                                    className="w-full min-h-[44px] px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                                  />
-                                </div>
-                                <button
-                                  type="submit"
-                                  disabled={savingStepEdit}
-                                  className="min-h-[44px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-teal-500 dark:text-slate-950 rounded-lg"
-                                >
-                                  {savingStepEdit ? 'Vérification...' : 'Revalider l’étape'}
-                                </button>
                               </form>
                             )}
                           </div>
@@ -4204,17 +4982,42 @@ export function JourneyHubView({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!customStepTitle.trim()) return;
+              const titleCheck = sanitizePlainText(customStepTitle, {
+                fieldLabel: 'Titre du souvenir',
+                minLength: 2,
+                maxLength: 170,
+                required: true,
+                example: 'Ex. : Coucher de soleil à Assinie',
+              });
+              const noteCheck = sanitizePlainText(customPersonalNote, {
+                fieldLabel: 'Récit souvenir',
+                maxLength: 2400,
+                required: false,
+              });
+              const contactCheck = sanitizePlainText(customContactNote, {
+                fieldLabel: 'Contact local',
+                maxLength: 380,
+                required: false,
+              });
+              const nextErrs: typeof customJournalErrors = {};
+              if (!titleCheck.valid) nextErrs.title = titleCheck.error;
+              if (!noteCheck.valid) nextErrs.note = noteCheck.error;
+              if (!customDate) nextErrs.date = 'Choisissez une date valide.';
+              if (Object.keys(nextErrs).length > 0) {
+                setCustomJournalErrors(nextErrs);
+                return;
+              }
+              setCustomJournalErrors({});
               setSavingJournal(true);
               try {
                 await onSaveJournalEntry(null, {
-                  stepTitle: customStepTitle.trim(),
+                  stepTitle: titleCheck.value || customStepTitle.trim(),
                   cityId: customCityId,
                   date: customDate,
                   completed: true,
-                  personalNote: customPersonalNote.trim(),
+                  personalNote: noteCheck.value || '',
                   photoUrl: customPhotoUrl.trim(),
-                  providerContactNote: customContactNote.trim(),
+                  providerContactNote: contactCheck.value || '',
                 });
                 setCustomStepTitle('');
                 setCustomPersonalNote('');
@@ -4232,6 +5035,11 @@ export function JourneyHubView({
                 Ajouter un moment fort ou souvenir spontané au carnet
               </h3>
             </div>
+            {(customJournalErrors.title || customJournalErrors.date || customJournalErrors.note) && (
+              <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                {customJournalErrors.title || customJournalErrors.date || customJournalErrors.note}
+              </p>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
@@ -4240,7 +5048,7 @@ export function JourneyHubView({
                 onChange={(e) => setCustomStepTitle(e.target.value)}
                 required
                 maxLength={170}
-                placeholder="Ex: Coucher de soleil à la Bouche du Roy"
+                placeholder="Ex: Coucher de soleil à Assinie"
                 className="sm:col-span-1 min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
               />
               <select
@@ -4482,6 +5290,130 @@ export function JourneyHubView({
               </div>
             )}
           </section>
+
+          {(() => {
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const completedRes = folderReservations.filter((r) => {
+              const isConfirmedPaid = r.status === 'confirmed' && r.paymentStatus === 'succeeded';
+              const isEnded =
+                isCompletedLocked ||
+                (Boolean(activeFolder.endDate) && activeFolder.endDate < todayIso) ||
+                r.scheduledDate < todayIso;
+              return isConfirmedPaid && isEnded;
+            });
+            if (completedRes.length === 0) return null;
+            return (
+              <section className="no-print p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Vos avis « Séjour vérifié » après votre voyage</span>
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Seuls les voyageurs ayant réellement effectué et réglé leur prestation peuvent publier un avis vérifié.
+                </p>
+                <div className="space-y-3">
+                  {completedRes.map((res) => {
+                    const existing = travelerReviews.find((rv) => rv.reservationId === res.id);
+                    if (existing) {
+                      return (
+                        <div
+                          key={res.id}
+                          className="p-3.5 rounded-xl bg-emerald-50/60 dark:bg-slate-950 border border-emerald-200/70 dark:border-slate-800 text-xs space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <strong className="text-slate-900 dark:text-white">
+                              {res.serviceTitle} · {existing.rating}/5 · Séjour vérifié
+                            </strong>
+                            <span className="text-slate-600 dark:text-slate-400">
+                              {existing.moderationStatus === 'approved'
+                                ? 'Publié'
+                                : existing.moderationStatus === 'rejected'
+                                ? 'Non retenu'
+                                : 'En attente de modération'}
+                            </span>
+                          </div>
+                          <p className="text-slate-700 dark:text-slate-300">« {existing.comment} »</p>
+                          {existing.providerReply && (
+                            <div className="pl-2.5 border-l-2 border-amber-500 text-slate-700 dark:text-slate-300">
+                              <p className="font-semibold text-amber-800 dark:text-amber-300">
+                                Réponse {existing.providerReplyAuthorName || 'du prestataire'} :
+                              </p>
+                              <p>{existing.providerReply}</p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (!onSubmitTravelerReview) return null;
+                    return (
+                      <div
+                        key={res.id}
+                        className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2"
+                      >
+                        <strong className="block text-slate-900 dark:text-white">
+                          {res.serviceTitle} ({res.scheduledDate})
+                        </strong>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <select
+                            value={journalReviewRatingByRes[res.id] || 5}
+                            onChange={(e) =>
+                              setJournalReviewRatingByRes((p) => ({
+                                ...p,
+                                [res.id]: Number(e.target.value),
+                              }))
+                            }
+                            className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            {[5, 4, 3, 2, 1].map((n) => (
+                              <option key={n} value={n}>
+                                {n}/5
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={journalReviewTextByRes[res.id] || ''}
+                            onChange={(e) =>
+                              setJournalReviewTextByRes((p) => ({
+                                ...p,
+                                [res.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Partagez votre expérience réelle..."
+                            className="flex-1 min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={submittingJournalReviewId === res.id}
+                          onClick={async () => {
+                            const txt = (journalReviewTextByRes[res.id] || '').trim();
+                            if (txt.length < 4) return;
+                            setSubmittingJournalReviewId(res.id);
+                            try {
+                              await onSubmitTravelerReview({
+                                reservation: res,
+                                rating: journalReviewRatingByRes[res.id] || 5,
+                                comment: txt,
+                              });
+                              setJournalReviewTextByRes((p) => ({ ...p, [res.id]: '' }));
+                            } finally {
+                              setSubmittingJournalReviewId(null);
+                            }
+                          }}
+                          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0B192C] text-white font-semibold disabled:opacity-50"
+                        >
+                          {submittingJournalReviewId === res.id
+                            ? 'Envoi...'
+                            : 'Publier mon avis vérifié'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
         </div>
       )}
 
@@ -4492,6 +5424,8 @@ export function JourneyHubView({
         <div className="space-y-4">
           <JourneyReservationsPanel
             activeFolderExists={Boolean(activeFolder)}
+            activeFolderStatus={activeFolder.status}
+            activeFolderEndDate={activeFolder.endDate}
           folderReservations={folderReservations}
           dossierGlobalConfirmation={dossierGlobalConfirmation}
           catalogue={catalogue}
@@ -4575,6 +5509,18 @@ export function JourneyHubView({
           }}
           formatMoney={formatMoney}
           isPriceOnRequestSnapshot={isPriceOnRequestSnapshot}
+          onRequestInterpreterChange={
+            onRequestConciergeInterpreter
+              ? (reservation, reason) =>
+                  onRequestConciergeInterpreter({
+                    requestType: 'interpreter_change',
+                    date: reservation.scheduledDate,
+                    cityId: reservation.cityId,
+                    reservationId: reservation.id,
+                    reason,
+                  })
+              : undefined
+          }
           onNotify={onNotify}
         />
         </div>
@@ -4633,19 +5579,20 @@ export function JourneyHubView({
                 </span>
                 <span>{formatMoney(activeReceipt.providerPrice, activeReceipt.currency)}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="font-sans text-slate-600 dark:text-slate-400">
-                  Frais de service AMARO
-                </span>
-                <span>{formatMoney(activeReceipt.amaroFee, activeReceipt.currency)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="font-sans text-slate-600 dark:text-slate-400">Taxes</span>
-                <span>{formatMoney(activeReceipt.taxAmount, activeReceipt.currency)}</span>
-              </div>
+              {activeReceipt.taxAmount > 0 && (
+                <div className="flex justify-between">
+                  <span className="font-sans text-slate-600 dark:text-slate-400">Taxes</span>
+                  <span>{formatMoney(activeReceipt.taxAmount, activeReceipt.currency)}</span>
+                </div>
+              )}
               <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-800 text-sm font-bold text-emerald-700 dark:text-emerald-400">
                 <span className="font-sans">Total payé et confirmé</span>
-                <span>{formatMoney(activeReceipt.totalAmount, activeReceipt.currency)}</span>
+                <span>
+                  {formatMoney(
+                    activeReceipt.providerPrice + activeReceipt.taxAmount,
+                    activeReceipt.currency
+                  )}
+                </span>
               </div>
             </div>
 
@@ -4723,19 +5670,6 @@ export function JourneyHubView({
           }}
         />
       )}
-
-      <OtpPhoneVerificationModal
-        isOpen={showOtpModal}
-        initialPhone={feePayerPhone}
-        onClose={() => setShowOtpModal(false)}
-        onVerified={(verifiedPhone) => {
-          setFeePayerPhone(verifiedPhone);
-          setIsPhoneVerified(true);
-          if (onNotify) {
-            onNotify('Numéro vérifié avec succès par OTP WhatsApp/SMS. Vous pouvez valider vos démarches.');
-          }
-        }}
-      />
 
       {deleteFolderConfirmOpen && activeFolder && onDeleteFolder && (() => {
         const hasProtectedPayments =

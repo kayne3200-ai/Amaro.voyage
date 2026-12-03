@@ -33,6 +33,7 @@ import {
   CI_CULTURE_CAROUSEL_CHAPTERS,
   CI_HERO_CAROUSEL_SLIDES,
 } from '../../data/coteDivoireEditorialMedia';
+import { DiscoveriesFeedSection } from './DiscoveriesFeedSection';
 
 interface CoteDivoireHomeShowcaseProps {
   locale: LocaleCode;
@@ -61,6 +62,12 @@ interface CoteDivoireHomeShowcaseProps {
   onAddComment: (postId: string, text: string) => Promise<boolean>;
   onReportPost?: (postId: string, reason: string) => Promise<boolean>;
   onDeletePost: (postId: string) => Promise<void>;
+  onOpenServiceFromDiscovery?: (
+    serviceId: string,
+    cityId: string,
+    category: ServiceCategory
+  ) => void;
+  onNotify?: (msg: string) => void;
 }
 
 type DestinationRegionFilter = 'all' | 'littoral' | 'centre_ouest' | 'nord';
@@ -129,6 +136,8 @@ export function CoteDivoireHomeShowcase({
   onAddComment,
   onReportPost,
   onDeletePost,
+  onOpenServiceFromDiscovery,
+  onNotify,
 }: CoteDivoireHomeShowcaseProps) {
   const ciCountry = COTE_DIVOIRE_COUNTRY_DEF;
   const isFr = locale !== 'en';
@@ -507,6 +516,25 @@ export function CoteDivoireHomeShowcase({
           </div>
         </div>
       </section>
+
+      {/* =================================================================
+          1B. FIL PUBLIC OFFICIEL « DÉCOUVERTES » (CÔTE D'IVOIRE)
+         ================================================================= */}
+      <DiscoveriesFeedSection
+        locale={locale}
+        isSignedIn={isSignedIn}
+        isAdmin={isAdmin}
+        currentUserId={currentUserId}
+        onRequireSignIn={onRequireSignIn}
+        onOpenService={(serviceId, cityId, category) => {
+          if (onOpenServiceFromDiscovery) {
+            onOpenServiceFromDiscovery(serviceId, cityId, category);
+          } else {
+            openCityOrCategory(cityId, category);
+          }
+        }}
+        onNotify={onNotify}
+      />
 
       {/* =================================================================
           2. CARROUSEL DES ESCALES & RÉGIONS DE CÔTE D'IVOIRE (10 PÔLES)
@@ -931,8 +959,21 @@ export function CoteDivoireHomeShowcase({
                   <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                     « {rev.comment} »
                   </p>
-                  <p className="text-xs text-slate-500 flex items-center justify-between pt-1">
-                    <span>{rev.authorDisplayName}</span>
+                  {rev.providerReply && (
+                    <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+                      <strong className="text-slate-900 dark:text-white">
+                        Réponse ({rev.providerReplyAuthorName || 'Prestataire'}) :
+                      </strong>{' '}
+                      {rev.providerReply}
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span>
+                      {rev.authorDisplayName} ·{' '}
+                      <strong className="text-emerald-700 dark:text-emerald-400">
+                        Séjour vérifié
+                      </strong>
+                    </span>
                     <span className="font-mono tabular-nums">{rev.createdAtIso.slice(0, 10)}</span>
                   </p>
                 </article>

@@ -9,6 +9,11 @@ import {
 } from 'firebase/auth';
 import { Eye, EyeOff, KeyRound, LogIn, Mail, UserPlus, X } from 'lucide-react';
 import { auth, googleProvider } from '../../lib/firebase';
+import {
+  sanitizePlainText,
+  validateEmailAddress,
+  validateHumanName,
+} from '../../lib/formValidation';
 
 export interface AuthModalProps {
   onClose: () => void;
@@ -62,6 +67,12 @@ export function AuthModal({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{
+    displayName?: string;
+    email?: string;
+    password?: string;
+    referralCode?: string;
+  }>({});
 
   const persistSignupReferral = () => {
     if (mode !== 'signup' || !onSubmitReferralCode) return;
@@ -96,12 +107,56 @@ export function AuthModal({
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    const cleanEmail = email.trim();
-    if (!cleanEmail) {
-      setErrorMsg('Veuillez renseigner votre adresse e-mail.');
+    const nextErrors: {
+      displayName?: string;
+      email?: string;
+      password?: string;
+      referralCode?: string;
+    } = {};
+
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      nextErrors.email = emailCheck.error;
+    }
+
+    let cleanName = 'Voyageur AMARO';
+    if (mode === 'signup' && displayName.trim()) {
+      const nameCheck = validateHumanName(displayName, 'Nom ou prénom', false);
+      if (!nameCheck.valid) {
+        nextErrors.displayName = nameCheck.error;
+      } else if (nameCheck.value) {
+        cleanName = nameCheck.value;
+      }
+    }
+
+    if (mode !== 'reset') {
+      if (password.length < 6) {
+        nextErrors.password =
+          'Le mot de passe doit contenir au moins 6 caractères (ex. : MonVoyage2026).';
+      } else if (password.length > 128) {
+        nextErrors.password =
+          'Le mot de passe est trop long (maximum 128 caractères).';
+      }
+    }
+
+    if (mode === 'signup' && referralCode.trim()) {
+      const refCheck = sanitizePlainText(referralCode, {
+        fieldLabel: 'Code de parrainage',
+        maxLength: 40,
+      });
+      if (!refCheck.valid) {
+        nextErrors.referralCode = refCheck.error;
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      setErrorMsg('Merci de corriger les champs signalés ci-dessous.');
       return;
     }
 
+    const cleanEmail = emailCheck.value || email.trim();
+    setFieldErrors({});
     setBusy(true);
     setErrorMsg('');
     setInfoMsg('');
@@ -114,14 +169,8 @@ export function AuthModal({
         return;
       }
 
-      if (password.length < 6) {
-        setErrorMsg('Le mot de passe doit contenir au moins 6 caractères.');
-        return;
-      }
-
       if (mode === 'signup') {
         persistSignupReferral();
-        const cleanName = displayName.trim() || 'Voyageur AMARO';
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         await updateProfile(cred.user, { displayName: cleanName.slice(0, 90) });
         try {
@@ -152,20 +201,27 @@ export function AuthModal({
     >
       <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h2
-              id="amaro-auth-title"
-              className="font-display text-lg font-bold text-slate-900 dark:text-white"
-            >
-              {mode === 'signin'
-                ? 'Connexion à AMARO.VOYAGE'
-                : mode === 'signup'
-                ? 'Créer un compte voyageur ou prestataire'
-                : 'Réinitialiser mon mot de passe'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Gratuit · Vos choix déjà préparés sont conservés automatiquement.
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/amaro-emblem.png"
+              alt="AMARO.VOYAGE"
+              className="h-9 w-auto object-contain shrink-0 select-none"
+            />
+            <div className="min-w-0">
+              <h2
+                id="amaro-auth-title"
+                className="font-display text-lg font-bold text-slate-900 dark:text-white"
+              >
+                {mode === 'signin'
+                  ? 'Connexion à AMARO.VOYAGE'
+                  : mode === 'signup'
+                  ? 'Créer un compte voyageur ou prestataire'
+                  : 'Réinitialiser mon mot de passe'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Gratuit · Vos choix déjà préparés sont conservés automatiquement.
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -186,6 +242,7 @@ export function AuthModal({
                 setMode('signin');
                 setErrorMsg('');
                 setInfoMsg('');
+                setFieldErrors({});
               }}
               className={`min-h-[44px] px-2 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                 mode === 'signin'
@@ -201,6 +258,7 @@ export function AuthModal({
                 setMode('signup');
                 setErrorMsg('');
                 setInfoMsg('');
+                setFieldErrors({});
               }}
               className={`min-h-[44px] px-2 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                 mode === 'signup'
@@ -216,6 +274,7 @@ export function AuthModal({
                 setMode('reset');
                 setErrorMsg('');
                 setInfoMsg('');
+                setFieldErrors({});
               }}
               className={`min-h-[44px] px-2 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                 mode === 'reset'
@@ -251,7 +310,7 @@ export function AuthModal({
             </>
           )}
 
-          <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3.5">
+          <form noValidate onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3.5">
             {mode === 'signup' && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -260,11 +319,25 @@ export function AuthModal({
                 <input
                   type="text"
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Ex. Kossi A."
+                  onChange={(e) => {
+                    setDisplayName(e.target.value);
+                    if (fieldErrors.displayName) {
+                      setFieldErrors((p) => ({ ...p, displayName: undefined }));
+                    }
+                  }}
+                  placeholder="Ex. Kouassi Jean"
                   maxLength={90}
-                  className="w-full min-h-[44px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                  className={`w-full min-h-[44px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border rounded-xl ${
+                    fieldErrors.displayName
+                      ? 'border-rose-500 dark:border-rose-500'
+                      : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
+                {fieldErrors.displayName && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                    {fieldErrors.displayName}
+                  </p>
+                )}
               </div>
             )}
 
@@ -276,11 +349,25 @@ export function AuthModal({
                 type="email"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (fieldErrors.email) {
+                    setFieldErrors((p) => ({ ...p, email: undefined }));
+                  }
+                }}
                 placeholder="vous@exemple.com"
                 maxLength={190}
-                className="w-full min-h-[44px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                className={`w-full min-h-[44px] px-3 py-2 text-sm bg-white dark:bg-slate-950 border rounded-xl ${
+                  fieldErrors.email
+                    ? 'border-rose-500 dark:border-rose-500'
+                    : 'border-slate-300 dark:border-slate-700'
+                }`}
               />
+              {fieldErrors.email && (
+                <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                  {fieldErrors.email}
+                </p>
+              )}
             </div>
 
             {mode !== 'reset' && (
@@ -294,9 +381,18 @@ export function AuthModal({
                     required
                     minLength={6}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) {
+                        setFieldErrors((p) => ({ ...p, password: undefined }));
+                      }
+                    }}
                     placeholder="6 caractères minimum"
-                    className="w-full min-h-[44px] pl-3 pr-11 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    className={`w-full min-h-[44px] pl-3 pr-11 py-2 text-sm bg-white dark:bg-slate-950 border rounded-xl ${
+                      fieldErrors.password
+                        ? 'border-rose-500 dark:border-rose-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
                   />
                   <button
                     type="button"
@@ -307,6 +403,11 @@ export function AuthModal({
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {fieldErrors.password && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                    {fieldErrors.password}
+                  </p>
+                )}
               </div>
             )}
 
@@ -318,18 +419,26 @@ export function AuthModal({
                 <input
                   type="text"
                   value={referralCode}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setReferralCode(
                       e.target.value
                         .toUpperCase()
                         .replace(/[^A-Z0-9_-]/g, '')
                         .slice(0, 40)
-                    )
-                  }
+                    );
+                    if (fieldErrors.referralCode) {
+                      setFieldErrors((p) => ({ ...p, referralCode: undefined }));
+                    }
+                  }}
                   placeholder="Ex. AMARO2026"
                   maxLength={40}
                   className="w-full min-h-[44px] px-3 py-2 text-sm font-mono uppercase bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                 />
+                {fieldErrors.referralCode && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                    {fieldErrors.referralCode}
+                  </p>
+                )}
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                   À saisir uniquement lors de la création du compte (lié définitivement après inscription).
                 </p>

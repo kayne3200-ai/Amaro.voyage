@@ -750,7 +750,15 @@ export function AmaroPartnersView({
                           esc(r.reservationAmount),
                           esc(r.commissionAmount),
                           esc(r.currency),
-                          esc(r.status),
+                          esc(
+                            r.status === 'payable' || r.status === 'validated'
+                              ? 'À verser'
+                              : r.status === 'paid'
+                              ? 'Versée'
+                              : r.status === 'cancelled_or_rejected'
+                              ? 'Annulée'
+                              : 'En attente'
+                          ),
                           esc(r.status === 'paid' ? 'OUI' : 'NON'),
                         ].join(';');
                       });

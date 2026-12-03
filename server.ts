@@ -36,7 +36,10 @@ async function initAmaroExpress(httpServer?: http.Server): Promise<Express> {
     rootDir: __dirname,
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const distPath = path.join(__dirname, 'dist');
+  const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
+
+  if (process.env.NODE_ENV !== 'production' || !hasBuiltDist) {
     if (process.env.DISABLE_HMR === undefined) {
       process.env.DISABLE_HMR = 'true';
     }
@@ -45,7 +48,6 @@ async function initAmaroExpress(httpServer?: http.Server): Promise<Express> {
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        ...(httpServer ? { ws: { server: httpServer } } : {}),
         ...(process.env.DISABLE_HMR === 'true'
           ? { hmr: false }
           : httpServer
@@ -56,7 +58,6 @@ async function initAmaroExpress(httpServer?: http.Server): Promise<Express> {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));

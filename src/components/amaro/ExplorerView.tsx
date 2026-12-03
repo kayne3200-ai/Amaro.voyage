@@ -44,11 +44,11 @@ import type {
   TravelerReviewDoc,
 } from '../../types/amaro';
 import {
+  checkDayGeographicCompatibility,
   checkTransportCoverageConflict,
-  computeSmartSlotTime,
-  getAvailableTimeSlotsForDay,
-  getInterCityMinutesClient,
+  getDayTimeSlotMatrix,
   inferTransportScope,
+  validateCandidateSlotTime,
 } from '../../lib/scheduleSlotHelper';
 import {
   EDITORIAL_IMAGES,
@@ -64,6 +64,14 @@ import {
   type CountryOperationalState,
 } from '../../data/unCountries';
 import { TRANSLATIONS } from '../../i18n/translations';
+import {
+  addDaysIso,
+  getDefaultStayDates,
+  getTodayIso,
+  sanitizePlainText,
+  validateDateWithinStayOrFuture,
+  validateStayDates,
+} from '../../lib/formValidation';
 import { CountryExploreSection } from './CountryExploreSection';
 
 const BeninExploreSection = lazy(() =>
@@ -113,6 +121,8 @@ export interface ExplorerBookingExtras {
   transportScope?: TransportScope;
   pickupLocation?: string;
   dropoffLocation?: string;
+  shoppingDeliveryMode?: 'livraison_hotel' | 'retrait_boutique' | 'remise_guide';
+  shoppingAddress?: string;
   estimatedCost?: number;
   hasPriceToVerify?: boolean;
 }
@@ -150,7 +160,7 @@ interface ExplorerViewProps {
     startTime: string,
     notes: string,
     extras?: ExplorerBookingExtras
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   onRequestReservation: (
     item: CatalogueItem,
     date: string,
@@ -158,10 +168,15 @@ interface ExplorerViewProps {
     participants: number,
     stockId?: string,
     extras?: ExplorerBookingExtras
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   onSubmitCulturalStory: (cityId: string, title: string, story: string) => Promise<boolean>;
   approvedReviews?: TravelerReviewDoc[];
   plannedItems?: JourneyItemDoc[];
+  activeFolderStartDate?: string;
+  activeFolderEndDate?: string;
+  activeFolderArrivalFlightTime?: string;
+  activeFolderReturnFlightTime?: string;
+  isFolderReadOnly?: boolean;
   lastAdditionFeedback?: ExplorerLastAdditionFeedback | null;
   onClearLastAddition?: () => void;
   emergencyNumbers?: EmergencyNumberEntry[];
@@ -276,6 +291,11 @@ export function ExplorerView({
   onSubmitCulturalStory,
   approvedReviews = [],
   plannedItems = [],
+  activeFolderStartDate,
+  activeFolderEndDate,
+  activeFolderArrivalFlightTime,
+  activeFolderReturnFlightTime,
+  isFolderReadOnly = false,
   lastAdditionFeedback = null,
   onClearLastAddition,
   emergencyNumbers = DEFAULT_EMERGENCY_NUMBERS_BJ,
@@ -297,13 +317,15 @@ export function ExplorerView({
       setSelectedCountryCode(defaultCountryCode);
       setSelectedCityId('all');
     }
-  }, [defaultCountryCode]);
+  }, [defaultCountryCode, selectedCountryCode]);
+
+  const [selectedCityId, setSelectedCityId] = useState<string>('all');
+  const [selectedCategory, setSelectedCategory] = useState<ServiceCategory | 'all'>('all');
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  }, [space, externalJump?.nonce]);
-  const [selectedCityId, setSelectedCityId] = useState<string>('all');
-  const [selectedCategory, setSelectedCategory] = useState<ServiceCategory | 'all'>('all');
+  }, [space, selectedCategory, selectedCityId, externalJump?.nonce]);
+
   const [standingFilter, setStandingFilter] = useState<StandingLevel | 'all'>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'real_only' | DataOriginType>('real_only');
@@ -311,6 +333,7 @@ export function ExplorerView({
   const [visibleLimit, setVisibleLimit] = useState<number>(24);
   const [ciHeroSlideIdx, setCiHeroSlideIdx] = useState<number>(0);
   const featuredTrackRef = useRef<HTMLDivElement | null>(null);
+  const actionModalRef = useRef<HTMLDivElement | null>(null);
 
   // Detail modal & Accommodation comparator (up to 3 items)
   const [detailItem, setDetailItem] = useState<CatalogueItem | null>(null);
@@ -340,24 +363,48 @@ export function ExplorerView({
     item: CatalogueItem;
     mode: 'folder' | 'booking';
   } | null>(null);
-  const [actionDate, setActionDate] = useState<string>('2026-11-15');
-  const [actionCheckOutDate, setActionCheckOutDate] = useState<string>('2026-11-16');
+  const [actionDate, setActionDate] = useState<string>(
+    () => getDefaultStayDates(1, 1).arrivalDate
+  );
+  const [actionCheckOutDate, setActionCheckOutDate] = useState<string>(
+    () => getDefaultStayDates(1, 1).departureDate
+  );
   const [actionTime, setActionTime] = useState<string>('10:00');
   const [useCustomTime, setUseCustomTime] = useState<boolean>(false);
   const [actionTransportScope, setActionTransportScope] = useState<TransportScope>('single_day');
   const [actionParticipants, setActionParticipants] = useState<number>(2);
   const [actionPickupLocation, setActionPickupLocation] = useState<string>('');
   const [actionDropoffLocation, setActionDropoffLocation] = useState<string>('');
+  const [actionShoppingDeliveryMode, setActionShoppingDeliveryMode] = useState<
+    'livraison_hotel' | 'retrait_boutique' | 'remise_guide'
+  >('retrait_boutique');
+  const [actionShoppingAddress, setActionShoppingAddress] = useState<string>('');
   const [actionQuantitiesByOfferId, setActionQuantitiesByOfferId] = useState<Record<string, number>>({});
   const [actionStockId, setActionStockId] = useState<string>('');
   const [actionNotes, setActionNotes] = useState<string>('');
   const [isSubmittingAction, setIsSubmittingAction] = useState<boolean>(false);
+  const [actionFieldErrors, setActionFieldErrors] = useState<{
+    date?: string;
+    checkOutDate?: string;
+    participants?: string;
+    pickupLocation?: string;
+    dropoffLocation?: string;
+    shoppingAddress?: string;
+    notes?: string;
+  }>({});
+
+  useEffect(() => {
+    if (selectedItemForAction && actionModalRef.current) {
+      actionModalRef.current.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [selectedItemForAction]);
 
   const openActionModal = (
     item: CatalogueItem,
     mode: 'folder' | 'booking',
     prefill?: ServiceBookingPrefill
   ) => {
+    if (isFolderReadOnly) return;
     const itemOffers = resolveServiceOffers(item, providerOffers);
     const defaultQty =
       prefill?.quantitiesByOfferId && Object.keys(prefill.quantitiesByOfferId).length > 0
@@ -365,15 +412,35 @@ export function ExplorerView({
         : itemOffers.length > 0
         ? { [itemOffers[0].id]: 1 }
         : {};
-    const nextDate = prefill?.date || externalJump?.date || actionDate || '2026-11-15';
+    const nextDate =
+      prefill?.date ||
+      externalJump?.date ||
+      activeFolderStartDate ||
+      (actionDate >= getTodayIso() ? actionDate : getDefaultStayDates(1, 1).arrivalDate);
     const nextCheckOut =
       prefill?.checkOutDate ||
       (actionCheckOutDate > nextDate
         ? actionCheckOutDate
-        : new Date(Date.parse(`${nextDate}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10));
-    const smartTime =
-      prefill?.time ||
-      computeSmartSlotTime(plannedItems, nextDate, item.category, item.durationMinutes, item.cityId);
+        : addDaysIso(nextDate, 1));
+    const slotMatrixForOpen =
+      item.category !== 'accommodation'
+        ? getDayTimeSlotMatrix({
+            existingItems: plannedItems,
+            date: nextDate,
+            cityId: item.cityId,
+            category: item.category,
+            durationMinutes: item.durationMinutes,
+            openingHours: item.openingHours,
+            folderStartDate: activeFolderStartDate,
+            folderEndDate: activeFolderEndDate,
+            arrivalFlightTime: activeFolderArrivalFlightTime,
+            returnFlightTime: activeFolderReturnFlightTime,
+            serviceId: item.id,
+            serviceTitle: item.title,
+          })
+        : [];
+    const firstAvailOpen = slotMatrixForOpen.find((s) => s.available)?.startTime;
+    const smartTime = prefill?.time || firstAvailOpen || '10:00';
     const inferredScope =
       item.category === 'transport'
         ? prefill?.transportScope ||
@@ -394,8 +461,11 @@ export function ExplorerView({
     );
     setActionPickupLocation(prefill?.pickupLocation || '');
     setActionDropoffLocation(prefill?.dropoffLocation || '');
+    setActionShoppingDeliveryMode(prefill?.shoppingDeliveryMode || 'retrait_boutique');
+    setActionShoppingAddress(prefill?.shoppingAddress || '');
     setActionQuantitiesByOfferId(defaultQty);
     setActionNotes(prefill?.notes || '');
+    setActionFieldErrors({});
     setSelectedItemForAction({ item, mode });
   };
 
@@ -404,6 +474,7 @@ export function ExplorerView({
   const [storyCity, setStoryCity] = useState<string>('abidjan');
   const [storyTitle, setStoryTitle] = useState<string>('');
   const [storyBody, setStoryBody] = useState<string>('');
+  const [storyFieldErrors, setStoryFieldErrors] = useState<{ title?: string; body?: string }>({});
   const [isSavingStory, setIsSavingStory] = useState<boolean>(false);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
@@ -451,13 +522,19 @@ export function ExplorerView({
     countriesRegistry.find((c) => c.code === 'CI') ||
     countriesRegistry[0];
 
+  const prevCountryCodeRef = useRef<string>(activeCountry.code);
   useEffect(() => {
     setCompareIds([]);
-    setSelectedCityId('all');
-    setMaxBudgetXof('');
-    setLanguageFilter('all');
+    if (prevCountryCodeRef.current !== activeCountry.code) {
+      prevCountryCodeRef.current = activeCountry.code;
+      setSelectedCityId('all');
+      setMaxBudgetXof('');
+      setLanguageFilter('all');
+    }
     if (activeCountry.cities.length > 0) {
-      setStoryCity(activeCountry.cities[0].id);
+      setStoryCity((prev) =>
+        activeCountry.cities.some((c) => c.id === prev) ? prev : activeCountry.cities[0].id
+      );
     }
   }, [activeCountry.code, activeCountry.cities]);
 
@@ -657,19 +734,68 @@ export function ExplorerView({
     return Math.max(1, Number.isFinite(diff) ? diff : 1);
   }, [selectedItemForAction, actionDate, actionCheckOutDate, actionTransportScope]);
 
-  const availableTimeSlots = useMemo(() => {
+  const actionSlotMatrix = useMemo(() => {
     if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') {
       return [];
     }
-    return getAvailableTimeSlotsForDay({
+    return getDayTimeSlotMatrix({
       existingItems: plannedItems,
       date: actionDate,
       cityId: selectedItemForAction.item.cityId,
       category: selectedItemForAction.item.category,
       durationMinutes: selectedItemForAction.item.durationMinutes,
       openingHours: selectedItemForAction.item.openingHours,
+      folderStartDate: activeFolderStartDate,
+      folderEndDate: activeFolderEndDate,
+      arrivalFlightTime: activeFolderArrivalFlightTime,
+      returnFlightTime: activeFolderReturnFlightTime,
+      serviceId: selectedItemForAction.item.id,
+      serviceTitle: selectedItemForAction.item.title,
     });
-  }, [selectedItemForAction, plannedItems, actionDate]);
+  }, [
+    selectedItemForAction,
+    plannedItems,
+    actionDate,
+    activeFolderStartDate,
+    activeFolderEndDate,
+    activeFolderArrivalFlightTime,
+    activeFolderReturnFlightTime,
+  ]);
+
+  const availableTimeSlots = useMemo(
+    () => actionSlotMatrix.filter((s) => s.available),
+    [actionSlotMatrix]
+  );
+
+  const actionTimeValidation = useMemo(() => {
+    if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') {
+      return { valid: true as const };
+    }
+    return validateCandidateSlotTime({
+      existingItems: plannedItems,
+      date: actionDate,
+      startTime: actionTime,
+      cityId: selectedItemForAction.item.cityId,
+      category: selectedItemForAction.item.category,
+      durationMinutes: selectedItemForAction.item.durationMinutes,
+      openingHours: selectedItemForAction.item.openingHours,
+      folderStartDate: activeFolderStartDate,
+      folderEndDate: activeFolderEndDate,
+      arrivalFlightTime: activeFolderArrivalFlightTime,
+      returnFlightTime: activeFolderReturnFlightTime,
+      serviceId: selectedItemForAction.item.id,
+      serviceTitle: selectedItemForAction.item.title,
+    });
+  }, [
+    selectedItemForAction,
+    plannedItems,
+    actionDate,
+    actionTime,
+    activeFolderStartDate,
+    activeFolderEndDate,
+    activeFolderArrivalFlightTime,
+    activeFolderReturnFlightTime,
+  ]);
 
   const transportCoverageConflict = useMemo(() => {
     if (!selectedItemForAction || selectedItemForAction.item.category !== 'transport') {
@@ -687,32 +813,42 @@ export function ExplorerView({
 
   const lodgingRoadAdvisory = useMemo(() => {
     if (!selectedItemForAction) return null;
-    const cat = selectedItemForAction.item.category;
-    if (cat === 'accommodation' || cat === 'transport') return null;
-    const activeLodging = plannedItems.find(
-      (it) =>
-        it.category === 'accommodation' &&
-        it.date <= actionDate &&
-        (!it.checkOutDate || actionDate <= it.checkOutDate)
-    );
-    if (!activeLodging || !activeLodging.cityId) return null;
-    if (activeLodging.cityId.toLowerCase() === selectedItemForAction.item.cityId.toLowerCase()) {
-      return null;
-    }
-    const mins = getInterCityMinutesClient(activeLodging.cityId, selectedItemForAction.item.cityId);
-    const hoursStr = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60 > 0 ? `${mins % 60} min` : ''}`.trim() : `${mins} min`;
+    const compat = checkDayGeographicCompatibility({
+      existingItems: plannedItems,
+      date: actionDate,
+      checkOutDate:
+        selectedItemForAction.item.category === 'accommodation'
+          ? actionCheckOutDate
+          : undefined,
+      candidateCityId: selectedItemForAction.item.cityId,
+      candidateCategory: selectedItemForAction.item.category,
+      candidateDurationMinutes: selectedItemForAction.item.durationMinutes,
+      folderStartDate: activeFolderStartDate,
+      folderEndDate: activeFolderEndDate,
+      arrivalFlightTime: activeFolderArrivalFlightTime,
+      returnFlightTime: activeFolderReturnFlightTime,
+    });
+    if (compat.compatible) return null;
     return {
-      lodgingTitle: activeLodging.serviceTitle,
-      lodgingCity: activeLodging.cityId,
-      itemCity: selectedItemForAction.item.cityId,
-      roadMinutes: mins,
-      tooFarSameDay: mins > 240,
-      message:
-        mins > 240
-          ? `Trajet trop long pour la journée (${hoursStr} aller simple entre votre hébergement à ${activeLodging.cityId} et ${selectedItemForAction.item.cityId}). Prévoyez un hébergement sur place ou choisissez une ville plus proche.`
-          : `Trajet estimé : environ ${hoursStr} depuis votre hébergement à ${activeLodging.cityId} jusqu'à ${selectedItemForAction.item.cityId}.`,
+      tooFarSameDay: !compat.compatible,
+      message: compat.reason || '',
     };
-  }, [selectedItemForAction, plannedItems, actionDate]);
+  }, [
+    selectedItemForAction,
+    plannedItems,
+    actionDate,
+    actionCheckOutDate,
+    activeFolderStartDate,
+    activeFolderEndDate,
+    activeFolderArrivalFlightTime,
+    activeFolderReturnFlightTime,
+  ]);
+
+  const shoppingDeliveryMissingAddress = Boolean(
+    selectedItemForAction?.item.category === 'shopping' &&
+      actionShoppingDeliveryMode === 'livraison_hotel' &&
+      actionShoppingAddress.trim().length < 3
+  );
 
   const modalOfferValidation = useMemo(() => {
     if (!selectedItemForAction) return null;
@@ -738,7 +874,102 @@ export function ExplorerView({
   const handleActionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItemForAction || !modalOfferValidation || !modalOfferValidation.valid) return;
-    if (transportCoverageConflict) return;
+    if (
+      isFolderReadOnly ||
+      transportCoverageConflict ||
+      lodgingRoadAdvisory?.tooFarSameDay ||
+      !actionTimeValidation.valid ||
+      shoppingDeliveryMissingAddress
+    ) {
+      return;
+    }
+
+    const nextFieldErrors: {
+      date?: string;
+      checkOutDate?: string;
+      participants?: string;
+      pickupLocation?: string;
+      dropoffLocation?: string;
+      shoppingAddress?: string;
+      notes?: string;
+    } = {};
+
+    const isRangeBooking =
+      selectedItemForAction.item.category === 'accommodation' ||
+      (selectedItemForAction.item.category === 'transport' && actionTransportScope === 'multi_day');
+    if (isRangeBooking) {
+      const rangeCheck = validateStayDates({
+        arrivalDate: actionDate,
+        departureDate: actionCheckOutDate,
+        minAdvanceDays: 0,
+        maxStayNights: 60,
+      });
+      if (!rangeCheck.valid) {
+        if (rangeCheck.errors.arrivalDate) nextFieldErrors.date = rangeCheck.errors.arrivalDate;
+        if (rangeCheck.errors.departureDate) nextFieldErrors.checkOutDate = rangeCheck.errors.departureDate;
+      }
+    } else {
+      const dateCheck = validateDateWithinStayOrFuture({
+        date: actionDate,
+        stayStartDate: activeFolderStartDate,
+        stayEndDate: activeFolderEndDate,
+      });
+      if (!dateCheck.valid) {
+        nextFieldErrors.date = dateCheck.error;
+      }
+    }
+
+    if (!Number.isInteger(Number(actionParticipants)) || actionParticipants < 1 || actionParticipants > 30) {
+      nextFieldErrors.participants = 'Indiquez un nombre entier entre 1 et 30 voyageurs (ex. : 2).';
+    }
+
+    let cleanPickup = '';
+    let cleanDropoff = '';
+    if (selectedItemForAction.item.category === 'transport') {
+      const pCheck = sanitizePlainText(actionPickupLocation, {
+        fieldLabel: 'Lieu de prise en charge',
+        required: false,
+        maxLength: 120,
+      });
+      if (!pCheck.valid) nextFieldErrors.pickupLocation = pCheck.error;
+      else cleanPickup = pCheck.value || '';
+
+      const dCheck = sanitizePlainText(actionDropoffLocation, {
+        fieldLabel: 'Lieu de destination',
+        required: false,
+        maxLength: 120,
+      });
+      if (!dCheck.valid) nextFieldErrors.dropoffLocation = dCheck.error;
+      else cleanDropoff = dCheck.value || '';
+    }
+
+    let cleanShoppingAddr = '';
+    if (selectedItemForAction.item.category === 'shopping' && actionShoppingDeliveryMode === 'livraison_hotel') {
+      const sCheck = sanitizePlainText(actionShoppingAddress, {
+        fieldLabel: 'Adresse de livraison',
+        required: true,
+        minLength: 3,
+        maxLength: 180,
+      });
+      if (!sCheck.valid) nextFieldErrors.shoppingAddress = sCheck.error;
+      else cleanShoppingAddr = sCheck.value || '';
+    }
+
+    const notesCheck = sanitizePlainText(actionNotes, {
+      fieldLabel: 'Note personnelle',
+      required: false,
+      maxLength: 500,
+    });
+    if (!notesCheck.valid) {
+      nextFieldErrors.notes = notesCheck.error;
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setActionFieldErrors(nextFieldErrors);
+      return;
+    }
+    setActionFieldErrors({});
+
     if (selectedItemForAction.mode !== 'folder' && !isSignedIn) {
       onRequireSignIn();
       return;
@@ -748,6 +979,14 @@ export function ExplorerView({
       const offerSummary = modalOfferValidation.selectedLines
         .map((ln) => `${ln.quantity}× ${ln.offerName}`)
         .join(', ');
+      const shoppingDropoffLabel =
+        selectedItemForAction.item.category === 'shopping'
+          ? actionShoppingDeliveryMode === 'livraison_hotel'
+            ? `Livraison hébergement : ${cleanShoppingAddr}`
+            : actionShoppingDeliveryMode === 'remise_guide'
+            ? 'Remise via le chauffeur ou guide AMARO'
+            : 'Retrait sur place en boutique'
+          : '';
       const extras: ExplorerBookingExtras = {
         selectedOffers: modalOfferValidation.selectedLines,
         selectedOffersPayload: modalSelectedRequests,
@@ -759,24 +998,35 @@ export function ExplorerView({
         transportScope:
           selectedItemForAction.item.category === 'transport' ? actionTransportScope : undefined,
         pickupLocation:
-          selectedItemForAction.item.category === 'transport' && actionPickupLocation.trim()
-            ? actionPickupLocation.trim()
+          selectedItemForAction.item.category === 'transport' && cleanPickup
+            ? cleanPickup
             : undefined,
         dropoffLocation:
-          selectedItemForAction.item.category === 'transport' && actionDropoffLocation.trim()
-            ? actionDropoffLocation.trim()
+          selectedItemForAction.item.category === 'transport' && cleanDropoff
+            ? cleanDropoff
+            : shoppingDropoffLabel || undefined,
+        shoppingDeliveryMode:
+          selectedItemForAction.item.category === 'shopping'
+            ? actionShoppingDeliveryMode
+            : undefined,
+        shoppingAddress:
+          selectedItemForAction.item.category === 'shopping' &&
+          actionShoppingDeliveryMode === 'livraison_hotel'
+            ? cleanShoppingAddr
             : undefined,
         estimatedCost: modalOfferValidation.providerSubtotalInServiceCurrency,
         hasPriceToVerify: modalOfferValidation.hasPriceToVerify,
       };
+      let actionOk: boolean | void = true;
       if (selectedItemForAction.mode === 'folder') {
         const composedNote = [
           offerSummary ? `Offres : ${offerSummary}` : '',
-          actionNotes.trim(),
+          shoppingDropoffLabel ? `Mode remise : ${shoppingDropoffLabel}` : '',
+          notesCheck.value,
         ]
           .filter(Boolean)
           .join(' · ');
-        await onAddServiceToJourney(
+        actionOk = await onAddServiceToJourney(
           selectedItemForAction.item,
           actionDate,
           actionTime,
@@ -784,7 +1034,7 @@ export function ExplorerView({
           extras
         );
       } else {
-        await onRequestReservation(
+        actionOk = await onRequestReservation(
           selectedItemForAction.item,
           actionDate,
           actionTime,
@@ -793,27 +1043,149 @@ export function ExplorerView({
           extras
         );
       }
-      setSelectedItemForAction(null);
-      setActionQuantitiesByOfferId({});
-      setActionStockId('');
-      setActionNotes('');
+      if (actionOk !== false) {
+        setSelectedItemForAction(null);
+        setDetailItem(null);
+        setShowCompareModal(false);
+        setActionQuantitiesByOfferId({});
+        setActionStockId('');
+        setActionNotes('');
+        setActionFieldErrors({});
+        onOpenJourneyTab();
+      }
     } finally {
       setIsSubmittingAction(false);
     }
   };
 
+  const handleDirectDetailAddToJourney = async (
+    item: CatalogueItem,
+    prefill?: ServiceBookingPrefill
+  ) => {
+    if (!prefill || !prefill.date || !prefill.time) {
+      openActionModal(item, 'folder', prefill);
+      return;
+    }
+    const itemOffers = resolveServiceOffers(item, providerOffers);
+    const reqLines = Object.entries(prefill.quantitiesByOfferId || {})
+      .filter(([, q]) => q > 0)
+      .map(([offerId, quantity]) => ({ offerId, quantity }));
+    const isRange =
+      item.category === 'accommodation' ||
+      (item.category === 'transport' && prefill.transportScope === 'multi_day');
+    const nights =
+      isRange && prefill.checkOutDate
+        ? Math.max(
+            1,
+            Math.round(
+              (Date.parse(`${prefill.checkOutDate}T00:00:00Z`) -
+                Date.parse(`${prefill.date}T00:00:00Z`)) /
+                86_400_000
+            ) || 1
+          )
+        : 1;
+    const validation = validateAndPriceOfferSelection({
+      category: item.category,
+      serviceCurrency: item.currency,
+      defaultUnitCapacity: item.capacity,
+      availableOffers: itemOffers,
+      requestedLines: reqLines.length > 0 ? reqLines : itemOffers[0] ? [{ offerId: itemOffers[0].id, quantity: 1 }] : [],
+      totalTravelers: prefill.participants || 2,
+      defaultDurationUnits: nights,
+      rates: rateInfo?.rates,
+    });
+    if (!validation.valid) {
+      openActionModal(item, 'folder', prefill);
+      return;
+    }
+    const offerSummary = validation.selectedLines
+      .map((ln) => `${ln.quantity}× ${ln.offerName}`)
+      .join(', ');
+    const shoppingDropoffLabel =
+      item.category === 'shopping'
+        ? prefill.shoppingDeliveryMode === 'livraison_hotel' && prefill.shoppingAddress
+          ? `Livraison hébergement : ${prefill.shoppingAddress}`
+          : prefill.shoppingDeliveryMode === 'remise_guide'
+          ? 'Remise via le chauffeur ou guide AMARO'
+          : 'Retrait sur place en boutique'
+        : '';
+    const composedNote = [
+      offerSummary ? `Offres : ${offerSummary}` : '',
+      shoppingDropoffLabel ? `Mode remise : ${shoppingDropoffLabel}` : '',
+      prefill.notes || '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const extras: ExplorerBookingExtras = {
+      selectedOffers: validation.selectedLines,
+      selectedOffersPayload:
+        reqLines.length > 0 ? reqLines : itemOffers[0] ? [{ offerId: itemOffers[0].id, quantity: 1 }] : [],
+      checkOutDate: isRange ? prefill.checkOutDate : undefined,
+      transportScope: item.category === 'transport' ? prefill.transportScope : undefined,
+      pickupLocation: item.category === 'transport' ? prefill.pickupLocation : undefined,
+      dropoffLocation:
+        item.category === 'transport'
+          ? prefill.dropoffLocation
+          : shoppingDropoffLabel || undefined,
+      shoppingDeliveryMode:
+        item.category === 'shopping' ? prefill.shoppingDeliveryMode : undefined,
+      shoppingAddress:
+        item.category === 'shopping' ? prefill.shoppingAddress : undefined,
+      estimatedCost: validation.providerSubtotalInServiceCurrency,
+      hasPriceToVerify: validation.hasPriceToVerify,
+    };
+    const ok = await onAddServiceToJourney(
+      item,
+      prefill.date,
+      prefill.time,
+      composedNote,
+      extras
+    );
+    if (ok !== false) {
+      setDetailItem(null);
+      setShowCompareModal(false);
+      setSelectedItemForAction(null);
+      onOpenJourneyTab();
+    }
+  };
+
   const handleStoryFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const titleCheck = sanitizePlainText(storyTitle, {
+      fieldLabel: 'Titre du témoignage',
+      required: true,
+      minLength: 3,
+      maxLength: 150,
+    });
+    const bodyCheck = sanitizePlainText(storyBody, {
+      fieldLabel: 'Contenu du témoignage',
+      required: true,
+      minLength: 10,
+      maxLength: 2400,
+    });
+    if (!titleCheck.valid || !bodyCheck.valid) {
+      setStoryFieldErrors({
+        title: titleCheck.valid ? undefined : titleCheck.error,
+        body: bodyCheck.valid ? undefined : bodyCheck.error,
+      });
+      return;
+    }
+    setStoryFieldErrors({});
     if (!isSignedIn) {
       onRequireSignIn();
       return;
     }
     setIsSavingStory(true);
-    const ok = await onSubmitCulturalStory(storyCity, storyTitle.trim(), storyBody.trim());
+    const ok = await onSubmitCulturalStory(
+      storyCity,
+      titleCheck.value || '',
+      bodyCheck.value || ''
+    );
     setIsSavingStory(false);
     if (ok) {
       setStoryTitle('');
       setStoryBody('');
+      setStoryFieldErrors({});
       setShowStoryForm(false);
     }
   };
@@ -1454,22 +1826,53 @@ export function ExplorerView({
                 >
                   Toutes les villes ({activeCountry.cities.length})
                 </button>
-                {activeCountry.cities.map((city) => (
-                  <button
-                    key={city.id}
-                    type="button"
-                    onClick={() =>
-                      setSelectedCityId((prev) => (prev === city.id ? 'all' : city.id))
-                    }
-                    className={`min-h-[44px] px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                      selectedCityId === city.id
-                        ? 'bg-teal-700 text-white'
-                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-teal-600'
-                    }`}
-                  >
-                    {city.name}
-                  </button>
-                ))}
+                {activeCountry.cities.map((city) => {
+                  const browsingDate =
+                    externalJump?.date ||
+                    (plannedItems.length > 0 ? activeFolderStartDate || actionDate : '');
+                  const cityCompat =
+                    browsingDate &&
+                    plannedItems.length > 0 &&
+                    effectiveCategoryFilter !== 'accommodation' &&
+                    effectiveCategoryFilter !== 'transport'
+                      ? checkDayGeographicCompatibility({
+                          existingItems: plannedItems,
+                          date: browsingDate,
+                          candidateCityId: city.id,
+                          candidateCategory:
+                            effectiveCategoryFilter === 'all' ||
+                            effectiveCategoryFilter === 'services_group'
+                              ? 'site'
+                              : effectiveCategoryFilter,
+                          folderStartDate: activeFolderStartDate,
+                          folderEndDate: activeFolderEndDate,
+                          arrivalFlightTime: activeFolderArrivalFlightTime,
+                          returnFlightTime: activeFolderReturnFlightTime,
+                        })
+                      : { compatible: true, reason: undefined as string | undefined };
+                  const cityIncompatible = !cityCompat.compatible && selectedCityId !== city.id;
+                  return (
+                    <button
+                      key={city.id}
+                      type="button"
+                      disabled={cityIncompatible}
+                      title={cityIncompatible ? cityCompat.reason : city.name}
+                      onClick={() =>
+                        setSelectedCityId((prev) => (prev === city.id ? 'all' : city.id))
+                      }
+                      className={`min-h-[44px] px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                        selectedCityId === city.id
+                          ? 'bg-teal-700 text-white'
+                          : cityIncompatible
+                          ? 'bg-slate-100 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 text-slate-400 opacity-55 cursor-not-allowed'
+                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-teal-600'
+                      }`}
+                    >
+                      {city.name}
+                      {cityIncompatible ? ' (hors zone ce jour)' : ''}
+                    </button>
+                  );
+                })}
               </div>
               {isAdmin && onAdminUpsertCatalogueService && (
                 <button
@@ -1956,14 +2359,97 @@ export function ExplorerView({
                             })()
                           )}
 
-                          <button
-                            type="button"
-                            onClick={() => openActionModal(item, 'folder')}
-                            className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 rounded-xl transition-colors whitespace-nowrap"
-                          >
-                            <CalendarPlus className="w-3.5 h-3.5" />
-                            <span>{t.common.addToFolder}</span>
-                          </button>
+                          {(() => {
+                            const targetCheckDate =
+                              externalJump?.date || activeFolderStartDate || actionDate;
+                            const isLodgingAlreadyChosen =
+                              item.category === 'accommodation' &&
+                              plannedItems.some(
+                                (it) =>
+                                  it.category === 'accommodation' &&
+                                  it.date <= targetCheckDate &&
+                                  (!it.checkOutDate || targetCheckDate < it.checkOutDate)
+                              );
+                            const transportCardConflict =
+                              item.category === 'transport'
+                                ? checkTransportCoverageConflict(plannedItems, {
+                                    date: targetCheckDate,
+                                    serviceId: item.id,
+                                    serviceTitle: item.title,
+                                  })
+                                : null;
+                            const geoCardCompat =
+                              plannedItems.length > 0 && (externalJump?.date || activeFolderStartDate)
+                                ? checkDayGeographicCompatibility({
+                                    existingItems: plannedItems,
+                                    date: targetCheckDate,
+                                    candidateCityId: item.cityId,
+                                    candidateCategory: item.category,
+                                    candidateDurationMinutes: item.durationMinutes,
+                                    folderStartDate: activeFolderStartDate,
+                                    folderEndDate: activeFolderEndDate,
+                                    arrivalFlightTime: activeFolderArrivalFlightTime,
+                                    returnFlightTime: activeFolderReturnFlightTime,
+                                  })
+                                : { compatible: true, reason: undefined as string | undefined };
+
+                            if (isFolderReadOnly) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={onOpenJourneyTab}
+                                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-xl transition-colors"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  <span>Dossier clôturé — Voir mon séjour</span>
+                                </button>
+                              );
+                            }
+
+                            if (isLodgingAlreadyChosen || transportCardConflict) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={onOpenJourneyTab}
+                                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 rounded-xl transition-colors"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  <span>Déjà choisi — Voir dans mon dossier</span>
+                                </button>
+                              );
+                            }
+
+                            if (!geoCardCompat.compatible) {
+                              return (
+                                <div className="space-y-1">
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-400 bg-slate-100 dark:bg-slate-800/70 rounded-xl cursor-not-allowed"
+                                  >
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Indisponible ce jour (distance)</span>
+                                  </button>
+                                  {geoCardCompat.reason && (
+                                    <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-snug">
+                                      {geoCardCompat.reason}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => openActionModal(item, 'folder')}
+                                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 rounded-xl transition-colors whitespace-nowrap"
+                              >
+                                <CalendarPlus className="w-3.5 h-3.5" />
+                                <span>{t.common.addToFolder}</span>
+                              </button>
+                            );
+                          })()}
 
                           {item.category === 'accommodation' && (
                             <button
@@ -2120,6 +2606,7 @@ export function ExplorerView({
 
             {showStoryForm && (
               <form
+                noValidate
                 onSubmit={handleStoryFormSubmit}
                 className="p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3 max-w-2xl"
               >
@@ -2127,7 +2614,7 @@ export function ExplorerView({
                   Votre contribution sera enregistrée avec le statut{' '}
                   <strong>En attente de modération</strong> avant publication publique.
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
                   <select
                     value={storyCity}
                     onChange={(e) => setStoryCity(e.target.value)}
@@ -2139,27 +2626,55 @@ export function ExplorerView({
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="text"
-                    value={storyTitle}
-                    onChange={(e) => setStoryTitle(e.target.value)}
-                    placeholder="Titre de la tradition ou du récit..."
-                    required
-                    minLength={3}
-                    maxLength={150}
-                    className="sm:col-span-2 min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-                  />
+                  <div className="sm:col-span-2">
+                    <input
+                      type="text"
+                      value={storyTitle}
+                      onChange={(e) => {
+                        setStoryTitle(e.target.value);
+                        if (storyFieldErrors.title) setStoryFieldErrors((p) => ({ ...p, title: undefined }));
+                      }}
+                      placeholder="Titre de la tradition ou du récit..."
+                      required
+                      minLength={3}
+                      maxLength={150}
+                      className={`w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                        storyFieldErrors.title
+                          ? 'border-rose-500 dark:border-rose-500'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    />
+                    {storyFieldErrors.title && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                        {storyFieldErrors.title}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <textarea
-                  value={storyBody}
-                  onChange={(e) => setStoryBody(e.target.value)}
-                  rows={3}
-                  required
-                  minLength={10}
-                  maxLength={2400}
-                  placeholder="Partagez une histoire vérifiable, un savoir-faire artisanal ou un conseil de respect culturel..."
-                  className="w-full p-3 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-                />
+                <div>
+                  <textarea
+                    value={storyBody}
+                    onChange={(e) => {
+                      setStoryBody(e.target.value);
+                      if (storyFieldErrors.body) setStoryFieldErrors((p) => ({ ...p, body: undefined }));
+                    }}
+                    rows={3}
+                    required
+                    minLength={10}
+                    maxLength={2400}
+                    placeholder="Partagez une histoire vérifiable, un savoir-faire artisanal ou un conseil de respect culturel..."
+                    className={`w-full p-3 text-xs bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                      storyFieldErrors.body
+                        ? 'border-rose-500 dark:border-rose-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
+                  />
+                  {storyFieldErrors.body && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                      {storyFieldErrors.body}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="submit"
                   disabled={isSavingStory}
@@ -2335,9 +2850,15 @@ export function ExplorerView({
         providerOffers={providerOffers}
         approvedReviews={approvedReviews}
         plannedItems={plannedItems}
-        targetDate={externalJump?.date || actionDate}
+        targetDate={externalJump?.date || activeFolderStartDate || actionDate}
+        folderStartDate={activeFolderStartDate}
+        folderEndDate={activeFolderEndDate}
+        arrivalFlightTime={activeFolderArrivalFlightTime}
+        returnFlightTime={activeFolderReturnFlightTime}
+        isFolderReadOnly={isFolderReadOnly}
+        onOpenJourneyTab={onOpenJourneyTab}
         onClose={() => setDetailItem(null)}
-        onAddToJourney={(it, prefill) => openActionModal(it, 'folder', prefill)}
+        onAddToJourney={handleDirectDetailAddToJourney}
         onRequestBooking={(it, prefill) => openActionModal(it, 'booking', prefill)}
         isAdmin={isAdmin}
         onAdminEdit={(it) => setAdminModalState({ isOpen: true, mode: 'edit', item: it })}
@@ -2411,7 +2932,10 @@ export function ExplorerView({
           items={compareItems}
           onClose={() => setShowCompareModal(false)}
           onRemoveItem={(id) => toggleCompare(id)}
-          onSelectForJourney={(it) => openActionModal(it, 'folder')}
+          onSelectForJourney={(it) => {
+            setShowCompareModal(false);
+            openActionModal(it, 'folder');
+          }}
           formatPrice={formatItemPrice}
         />
       )}
@@ -2419,7 +2943,10 @@ export function ExplorerView({
       {/* Action Bottom Sheet / Modal for Adding to Journey Folder or Requesting Booking */}
       {selectedItemForAction && (
         <div className="fixed inset-0 z-40 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-          <div className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4">
+          <div
+            ref={actionModalRef}
+            className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4"
+          >
             <div className="space-y-1">
               <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
                 {selectedItemForAction.mode === 'folder'
@@ -2441,7 +2968,7 @@ export function ExplorerView({
               </p>
             </div>
 
-            <form onSubmit={handleActionSubmit} className="space-y-3">
+            <form noValidate onSubmit={handleActionSubmit} className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -2451,32 +2978,52 @@ export function ExplorerView({
                   </label>
                   <input
                     type="date"
+                    min={activeFolderStartDate || getTodayIso()}
                     value={actionDate}
                     onChange={(e) => {
                       const next = e.target.value;
                       setActionDate(next);
+                      if (actionFieldErrors.date) {
+                        setActionFieldErrors((p) => ({ ...p, date: undefined }));
+                      }
                       if (selectedItemForAction.item.category === 'accommodation') {
                         if (actionCheckOutDate <= next) {
-                          setActionCheckOutDate(
-                            new Date(Date.parse(`${next}T00:00:00Z`) + 86_400_000)
-                              .toISOString()
-                              .slice(0, 10)
-                          );
+                          setActionCheckOutDate(addDaysIso(next, 1));
                         }
                       } else {
-                        setActionTime(
-                          computeSmartSlotTime(
-                            plannedItems,
-                            next,
-                            selectedItemForAction.item.category,
-                            selectedItemForAction.item.durationMinutes
-                          )
-                        );
+                        const nextMatrix = getDayTimeSlotMatrix({
+                          existingItems: plannedItems,
+                          date: next,
+                          cityId: selectedItemForAction.item.cityId,
+                          category: selectedItemForAction.item.category,
+                          durationMinutes: selectedItemForAction.item.durationMinutes,
+                          openingHours: selectedItemForAction.item.openingHours,
+                          folderStartDate: activeFolderStartDate,
+                          folderEndDate: activeFolderEndDate,
+                          arrivalFlightTime: activeFolderArrivalFlightTime,
+                          returnFlightTime: activeFolderReturnFlightTime,
+                          serviceId: selectedItemForAction.item.id,
+                          serviceTitle: selectedItemForAction.item.title,
+                        });
+                        const firstFree = nextMatrix.find((s) => s.available)?.startTime;
+                        if (firstFree) {
+                          setActionTime(firstFree);
+                          setUseCustomTime(false);
+                        }
                       }
                     }}
                     required
-                    className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                      actionFieldErrors.date
+                        ? 'border-rose-500 dark:border-rose-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
                   />
+                  {actionFieldErrors.date && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                      {actionFieldErrors.date}
+                    </p>
+                  )}
                 </div>
                 {selectedItemForAction.item.category === 'accommodation' ? (
                   <div>
@@ -2486,23 +3033,33 @@ export function ExplorerView({
                     </label>
                     <input
                       type="date"
-                      min={
-                        new Date(Date.parse(`${actionDate}T00:00:00Z`) + 86_400_000)
-                          .toISOString()
-                          .slice(0, 10)
-                      }
+                      min={addDaysIso(actionDate, 1)}
                       value={actionCheckOutDate}
-                      onChange={(e) => setActionCheckOutDate(e.target.value)}
+                      onChange={(e) => {
+                        setActionCheckOutDate(e.target.value);
+                        if (actionFieldErrors.checkOutDate) {
+                          setActionFieldErrors((p) => ({ ...p, checkOutDate: undefined }));
+                        }
+                      }}
                       required
-                      className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                        actionFieldErrors.checkOutDate
+                          ? 'border-rose-500 dark:border-rose-500'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
                     />
+                    {actionFieldErrors.checkOutDate && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                        {actionFieldErrors.checkOutDate}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Créneau horaire disponible
+                      Créneau horaire ({availableTimeSlots.length} libre{availableTimeSlots.length > 1 ? 's' : ''})
                     </label>
-                    {!useCustomTime && availableTimeSlots.length > 0 ? (
+                    {!useCustomTime && actionSlotMatrix.length > 0 ? (
                       <select
                         value={
                           availableTimeSlots.some((s) => s.startTime === actionTime)
@@ -2518,9 +3075,15 @@ export function ExplorerView({
                         }}
                         className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                       >
-                        {availableTimeSlots.map((slot) => (
-                          <option key={slot.startTime} value={slot.startTime}>
-                            {slot.label}
+                        {actionSlotMatrix.map((slot) => (
+                          <option
+                            key={slot.startTime}
+                            value={slot.startTime}
+                            disabled={!slot.available}
+                          >
+                            {slot.available
+                              ? slot.label
+                              : `${slot.startTime} — Indisponible (${slot.reason || 'conflit'})`}
                           </option>
                         ))}
                         <option value="__custom__">Horaire personnalisé ({actionTime})</option>
@@ -2551,6 +3114,13 @@ export function ExplorerView({
                   </div>
                 )}
               </div>
+
+              {!actionTimeValidation.valid && actionTimeValidation.reason && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex items-start gap-2 text-xs text-rose-800 dark:text-rose-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{actionTimeValidation.reason}</span>
+                </div>
+              )}
 
               {selectedItemForAction.item.category === 'transport' && (
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
@@ -2686,7 +3256,13 @@ export function ExplorerView({
                               : `${off.priceAmount.toLocaleString('fr-FR')} ${
                                   off.originalCurrency === 'XOF' ? 'FCFA' : off.originalCurrency
                                 } · ${off.priceUnit}`}{' '}
-                            · Max {cap} pers. · {OFFER_PRICE_STATE_LABELS[off.priceState]}
+                            ·{' '}
+                            {selectedItemForAction.item.category === 'transport'
+                              ? `${cap} places indicatives (nombre de voitures libre)`
+                              : selectedItemForAction.item.category === 'accommodation'
+                              ? '1 chambre acceptée jusqu’à 5 pers.'
+                              : `Max ${cap} pers.`}{' '}
+                            · {OFFER_PRICE_STATE_LABELS[off.priceState]}
                           </span>
                         </div>
                         <div className="inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 rounded-lg p-0.5 bg-white dark:bg-slate-900 shrink-0">
@@ -2736,11 +3312,22 @@ export function ExplorerView({
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
                       value={actionPickupLocation}
-                      onChange={(e) => setActionPickupLocation(e.target.value)}
+                      onChange={(e) => {
+                        setActionPickupLocation(e.target.value);
+                        if (actionFieldErrors.pickupLocation) {
+                          setActionFieldErrors((p) => ({ ...p, pickupLocation: undefined }));
+                        }
+                      }}
                       placeholder="Aéroport, hôtel..."
                       className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
+                    {actionFieldErrors.pickupLocation && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                        {actionFieldErrors.pickupLocation}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -2748,12 +3335,78 @@ export function ExplorerView({
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
                       value={actionDropoffLocation}
-                      onChange={(e) => setActionDropoffLocation(e.target.value)}
+                      onChange={(e) => {
+                        setActionDropoffLocation(e.target.value);
+                        if (actionFieldErrors.dropoffLocation) {
+                          setActionFieldErrors((p) => ({ ...p, dropoffLocation: undefined }));
+                        }
+                      }}
                       placeholder="Destination ou agence..."
                       className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                     />
+                    {actionFieldErrors.dropoffLocation && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                        {actionFieldErrors.dropoffLocation}
+                      </p>
+                    )}
                   </div>
+                </div>
+              )}
+
+              {selectedItemForAction.item.category === 'shopping' && (
+                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800 space-y-2.5 text-xs">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                    Mode de réception de vos achats :
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { id: 'retrait_boutique' as const, label: 'Retrait en boutique' },
+                      { id: 'livraison_hotel' as const, label: 'Livraison hébergement' },
+                      { id: 'remise_guide' as const, label: 'Remise chauffeur / guide' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setActionShoppingDeliveryMode(opt.id)}
+                        className={`min-h-[44px] px-2.5 py-1.5 rounded-lg font-semibold border text-center transition-colors ${
+                          actionShoppingDeliveryMode === opt.id
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {actionShoppingDeliveryMode === 'livraison_hotel' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Nom de l’hôtel ou adresse de livraison *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={180}
+                        value={actionShoppingAddress}
+                        onChange={(e) => {
+                          setActionShoppingAddress(e.target.value);
+                          if (actionFieldErrors.shoppingAddress) {
+                            setActionFieldErrors((p) => ({ ...p, shoppingAddress: undefined }));
+                          }
+                        }}
+                        placeholder="Ex. : Hôtel Tiama Abidjan Plateau, chambre ou réception"
+                        className="w-full min-h-[44px] px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      />
+                      {actionFieldErrors.shoppingAddress && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                          {actionFieldErrors.shoppingAddress}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2763,12 +3416,22 @@ export function ExplorerView({
                 </label>
                 <NumericField
                   min={1}
-                  max={50}
+                  max={30}
                   value={actionParticipants}
-                  onValueChange={setActionParticipants}
+                  onValueChange={(v) => {
+                    setActionParticipants(v);
+                    if (actionFieldErrors.participants) {
+                      setActionFieldErrors((p) => ({ ...p, participants: undefined }));
+                    }
+                  }}
                   required
                   className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                 />
+                {actionFieldErrors.participants && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                    {actionFieldErrors.participants}
+                  </p>
+                )}
               </div>
 
               {selectedItemForAction.mode === 'folder' && (
@@ -2778,11 +3441,22 @@ export function ExplorerView({
                   </label>
                   <input
                     type="text"
+                    maxLength={500}
                     value={actionNotes}
-                    onChange={(e) => setActionNotes(e.target.value)}
+                    onChange={(e) => {
+                      setActionNotes(e.target.value);
+                      if (actionFieldErrors.notes) {
+                        setActionFieldErrors((p) => ({ ...p, notes: undefined }));
+                      }
+                    }}
                     placeholder="Préférence horaire, besoin particulier..."
                     className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                   />
+                  {actionFieldErrors.notes && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                      {actionFieldErrors.notes}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -2822,22 +3496,12 @@ export function ExplorerView({
                         </strong>
                       </div>
 
-                      {/* Naming & Formula Rule */}
+                      {/* Client Transparency: Single Dossier Fee */}
                       {selectedItemForAction.mode === 'booking' && provSubtotal > 0 && (
                         <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 text-xs space-y-1">
-                          {isCircuitB ? (
-                            <p className="text-emerald-700 dark:text-emerald-400 font-medium">
-                              Partenaire conventionné : Prix affiché = {provSubtotal.toLocaleString('fr-FR')} FCFA (sans aucun ajout pour le client).
-                            </p>
-                          ) : (
-                            <div className="p-2 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900 text-amber-950 dark:text-amber-200 font-mono">
-                              <span>Prix prestataire : {sched.providerPrice.toLocaleString('fr-FR')} FCFA</span>
-                              {' + '}
-                              <span>{CLIENT_TAXES_AND_FEES_LABEL} : {sched.amaroFee.toLocaleString('fr-FR')} FCFA</span>
-                              {' = '}
-                              <strong className="font-bold">Total : {sched.totalClientPrice.toLocaleString('fr-FR')} FCFA</strong>
-                            </div>
-                          )}
+                          <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200">
+                            <span>{CLIENT_TAXES_AND_FEES_LABEL} (réglés une seule fois par dossier).</span>
+                          </div>
                         </div>
                       )}
 
@@ -2855,22 +3519,28 @@ export function ExplorerView({
                       )}
                     </div>
 
-                    {/* Dual Totals Rule: À PAYER MAINTENANT vs À PAYER SUR PLACE */}
+                    {/* Dual Totals Rule: À PAYER EN LIGNE vs À PAYER SUR PLACE */}
                     {selectedItemForAction.mode === 'booking' && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                         <div className="p-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 space-y-0.5">
                           <span className="text-xs font-bold uppercase tracking-wider text-teal-800 dark:text-teal-400 block">
-                            À PAYER MAINTENANT
+                            À PAYER EN LIGNE
                           </span>
                           <strong className="font-mono text-base font-bold text-teal-950 dark:text-teal-100 block">
-                            {sched.payNowAmount.toLocaleString('fr-FR')} FCFA
+                            {selectedItemForAction.item.category === 'restaurant' ||
+                            selectedItemForAction.item.category === 'site' ||
+                            selectedItemForAction.item.category === 'translation'
+                              ? '0 FCFA (réservé pour vous)'
+                              : sched.payNowAmount > 0
+                              ? `${sched.payNowAmount.toLocaleString('fr-FR')} FCFA`
+                              : modalOfferValidation.hasPriceToVerify
+                              ? 'Tarif à confirmer'
+                              : '0 FCFA'}
                           </strong>
                           <span className="text-xs text-teal-800 dark:text-teal-300 block">
                             {selectedItemForAction.item.category === 'accommodation' || selectedItemForAction.item.category === 'transport'
                               ? 'Totalité à la réservation.'
-                              : selectedItemForAction.item.category === 'site' || selectedItemForAction.item.category === 'translation'
-                              ? 'Acompte 30% (+ Frais de service Amaro).'
-                              : 'Caution restaurant 5 000 FCFA.'}
+                              : 'Aucun paiement en ligne pour cette prestation.'}
                           </span>
                         </div>
 
@@ -2879,9 +3549,18 @@ export function ExplorerView({
                             À PAYER SUR PLACE
                           </span>
                           <strong className="font-mono text-base font-bold text-slate-900 dark:text-slate-100 block">
-                            {sched.payOnSiteAmount > 0
+                            {selectedItemForAction.item.category === 'restaurant'
+                              ? 'Selon consommation'
+                              : selectedItemForAction.item.category === 'site' ||
+                                selectedItemForAction.item.category === 'translation'
+                              ? sched.payOnSiteAmount > 0
+                                ? `${sched.payOnSiteAmount.toLocaleString('fr-FR')} FCFA`
+                                : 'Selon tarif convenu'
+                              : sched.payOnSiteAmount > 0
                               ? `${sched.payOnSiteAmount.toLocaleString('fr-FR')} FCFA`
-                              : '0 FCFA'}
+                              : modalOfferValidation.hasPriceToVerify
+                              ? 'À confirmer'
+                              : 'Aucun reste à payer'}
                           </strong>
                           <span className="text-xs text-slate-500 dark:text-slate-400 block">
                             {sched.payOnSiteDescription}
@@ -2905,8 +3584,12 @@ export function ExplorerView({
                   type="submit"
                   disabled={
                     isSubmittingAction ||
+                    isFolderReadOnly ||
                     !modalOfferValidation?.valid ||
-                    Boolean(transportCoverageConflict)
+                    Boolean(transportCoverageConflict) ||
+                    Boolean(lodgingRoadAdvisory?.tooFarSameDay) ||
+                    !actionTimeValidation.valid ||
+                    shoppingDeliveryMissingAddress
                   }
                   className="min-h-[44px] px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl"
                 >

@@ -621,20 +621,7 @@ export function validateAndPriceOfferSelection(params: {
     const lineTravelers =
       raw.travelersCount !== undefined
         ? Math.max(1, Math.round(Number(raw.travelersCount)))
-        : Math.min(Math.max(1, params.totalTravelers), lineMaxTravelers);
-
-    if (params.category === 'accommodation' && raw.travelersCount !== undefined && lineTravelers > lineMaxTravelers) {
-      return {
-        valid: false,
-        error: `Capacité dépassée pour « ${offer.name} » : ${lineTravelers} voyageur(s) indiqué(s) pour ${qty} unité(s) (capacité max ${lineMaxTravelers} pers.).`,
-        selectedLines: [],
-        totalSelectedUnits: 0,
-        totalSelectedCapacity: 0,
-        providerSubtotalInServiceCurrency: 0,
-        hasPriceToVerify: false,
-        allPricesOnRequest: false,
-      };
-    }
+        : Math.max(1, Math.round(params.totalTravelers));
 
     totalSelectedUnits += qty;
     totalSelectedCapacity += lineMaxTravelers;
@@ -698,22 +685,45 @@ export function validateAndPriceOfferSelection(params: {
     };
   }
 
-  // B2 & B3 — Contrôle strict de capacité cumulée (chambres d'un hébergement ou places de véhicules)
-  if (
-    (params.category === 'accommodation' || params.category === 'transport') &&
-    params.totalTravelers > totalSelectedCapacity
-  ) {
-    const unitWord = params.category === 'accommodation' ? 'chambre(s)' : 'véhicule(s)';
-    return {
-      valid: false,
-      error: `Capacité insuffisante : ${params.totalTravelers} voyageur(s) pour une capacité cumulée de ${totalSelectedCapacity} personne(s) sur les ${totalSelectedUnits} ${unitWord} sélectionnée(s).`,
-      selectedLines: builtLines,
-      totalSelectedUnits,
-      totalSelectedCapacity,
-      providerSubtotalInServiceCurrency,
-      hasPriceToVerify,
-      allPricesOnRequest: knownPriceLines === 0,
-    };
+  // Point 1 (Transport) : nombre de voitures libre, aucune règle X personnes par voiture.
+  // Point 2 (Hébergement) : de 1 à 5 personnes = 1 seule chambre acceptée ; à partir de 6 personnes = minimum 2 chambres (ceil(N / 5)).
+  // Lorsque plusieurs chambres aux capacités explicites sont choisies (ou >= 6 voyageurs), vérifier également la capacité cumulée.
+  if (params.category === 'accommodation') {
+    const travelers = Math.max(1, Math.round(Number(params.totalTravelers || 1)));
+    const minRooms = travelers <= 5 ? 1 : Math.ceil(travelers / 5);
+    if (totalSelectedUnits < minRooms) {
+      return {
+        valid: false,
+        error: `Pour ${travelers} voyageurs, il faut au minimum ${minRooms} chambres (1 seule chambre est acceptée de 1 à 5 personnes).`,
+        selectedLines: builtLines,
+        totalSelectedUnits,
+        totalSelectedCapacity,
+        providerSubtotalInServiceCurrency,
+        hasPriceToVerify,
+        allPricesOnRequest: knownPriceLines === 0,
+      };
+    }
+    const allHaveExplicitRoomCap = builtLines.every((line) => {
+      const offer = byId.get(line.offerId);
+      return Boolean(
+        offer &&
+          !offer.isFallbackGenericRoom &&
+          typeof offer.maxGuests === 'number' &&
+          offer.maxGuests > 0
+      );
+    });
+    if ((totalSelectedUnits >= 2 || travelers >= 6) && allHaveExplicitRoomCap && totalSelectedCapacity < travelers) {
+      return {
+        valid: false,
+        error: `Capacité cumulée insuffisante : vous avez sélectionné ${totalSelectedUnits} chambre(s) (${totalSelectedCapacity} places max) pour ${travelers} voyageurs.`,
+        selectedLines: builtLines,
+        totalSelectedUnits,
+        totalSelectedCapacity,
+        providerSubtotalInServiceCurrency,
+        hasPriceToVerify,
+        allPricesOnRequest: knownPriceLines === 0,
+      };
+    }
   }
 
   return {
@@ -1258,12 +1268,12 @@ export function parseSelectedOffersJson(raw?: string): SelectedOfferLine[] {
 }
 
 /**
- * RÈGLE DE NOMMAGE STRICTE (C2.1) :
- * - Pour le CLIENT, sur le site : "Frais de service Amaro" (le mot Taxes seul ou combiné est réservé à l'État)
- * - Pour le PRESTATAIRE, dans le contrat et l'admin : "Commission Amaro"
- * - Dans le tableau de bord admin : "Frais Amaro" pour Circuit A et "Commission" pour Circuit B.
+ * POINT 6 — RÈGLE DE NOMMAGE STRICTE CÔTÉ CLIENT :
+ * - Pour le CLIENT : UN SEUL frais affiché = "Frais de dossier et de réservation : 20 000 FCFA (brut)".
+ * - Aucun "Frais de service Amaro" visible côté client.
+ * - Pour le PRESTATAIRE et l'ADMIN : "Commission Amaro" / "Frais Amaro".
  */
-export const CLIENT_TAXES_AND_FEES_LABEL = 'Frais de service Amaro';
+export const CLIENT_TAXES_AND_FEES_LABEL = 'Frais de dossier et de réservation : 20 000 FCFA (brut)';
 export const PROVIDER_COMMISSION_LABEL = 'Commission Amaro';
 export const ADMIN_CIRCUIT_A_FEE_LABEL = 'Frais Amaro';
 export const ADMIN_CIRCUIT_B_COMMISSION_LABEL = 'Commission';
@@ -1365,13 +1375,12 @@ export function simulateCircuitAFees(
 }
 
 /**
- * Logique de rémunération et de réservation par catégorie :
- * - HÔTEL : Paiement total à la réservation. Annulation gratuite jusqu'à 48h avant, après 48h frais Amaro conservés.
- * - TRANSPORT : Paiement total à la réservation. Annulation jusqu'à 24h avant, après 24h frais Amaro conservés.
- * - SITE / GUIDE : Paiement d'un acompte de 30% à la réservation, 70% restant à payer sur place.
- * - RESTAURANT :
- *   Cas 1 (Table simple) : Prix 0f, caution 5.000f à la réservation déduite de l'addition sur place. Si no-show, caution conservée.
- *   Cas 2 (Menu fixe) : Menu payé d'avance (+ frais Amaro), boissons & extras sur place.
+ * POINT 6 — Règles de paiement côté client :
+ * - Le client voit UN SEUL frais : "Frais de dossier et de réservation : 20 000 FCFA (brut)".
+ * - Aucun "Frais de service Amaro" côté client (`amaroFee: 0` sur l'échéancier client).
+ * - Paiement EN LIGNE uniquement : hébergement + transport.
+ * - Restauration et visites : réservés pour le client (0 FCFA en ligne), paiement sur place
+ *   (restauration selon ce qu'il consomme, visite selon le prix convenu avec le prestataire).
  */
 export function computeCategoryPaymentSchedule(params: {
   category: ServiceCategory;
@@ -1385,14 +1394,13 @@ export function computeCategoryPaymentSchedule(params: {
   let effectiveProviderPrice = Math.max(0, params.providerPrice || 0);
 
   if (category === 'restaurant' && restaurantBookingType === 'menu_fixe' && effectiveProviderPrice === 0) {
-    effectiveProviderPrice = params.fixedMenuPrice || 15000;
+    effectiveProviderPrice = params.fixedMenuPrice || 0;
   }
 
   const isCircuitA = circuit === 'A';
-  const amaroFee = isCircuitA ? calculateCircuitAFee(effectiveProviderPrice) : 0;
+  const amaroFee = 0;
   const commissionCircuitB = !isCircuitA ? Math.round(effectiveProviderPrice * 0.10) : 0;
-  const totalClientPrice = effectiveProviderPrice + amaroFee;
-
+  const totalClientPrice = effectiveProviderPrice;
   const curLabel = currency === 'XOF' ? 'FCFA' : currency;
 
   if (category === 'accommodation') {
@@ -1402,14 +1410,12 @@ export function computeCategoryPaymentSchedule(params: {
       providerPrice: effectiveProviderPrice,
       amaroFee,
       totalClientPrice,
-      payNowAmount: totalClientPrice,
+      payNowAmount: effectiveProviderPrice,
       payOnSiteAmount: 0,
       cancellationRuleDescription:
-        'Paiement total à la réservation. Annulation gratuite jusqu’à 48h avant le séjour. En cas d’annulation à moins de 48h, les frais de service Amaro sont conservés.',
-      payOnSiteDescription: '0 FCFA à régler sur place (hébergement intégralement réglé).',
-      displayBreakdownFormula: isCircuitA
-        ? `Prix prestataire : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} + Frais de service Amaro : ${amaroFee.toLocaleString('fr-FR')} ${curLabel} = Total : ${totalClientPrice.toLocaleString('fr-FR')} ${curLabel}`
-        : `Prix direct prestataire conventionné : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} (aucun frais client ajouté)`,
+        'Paiement en ligne de votre hébergement. Annulation gratuite jusqu’à 48h avant l’arrivée.',
+      payOnSiteDescription: '0 FCFA à régler sur place (hébergement réglé en ligne).',
+      displayBreakdownFormula: `Hébergement à régler en ligne : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel}`,
       commissionCircuitB,
     };
   }
@@ -1421,109 +1427,79 @@ export function computeCategoryPaymentSchedule(params: {
       providerPrice: effectiveProviderPrice,
       amaroFee,
       totalClientPrice,
-      payNowAmount: totalClientPrice,
+      payNowAmount: effectiveProviderPrice,
       payOnSiteAmount: 0,
       cancellationRuleDescription:
-        'Paiement total à la réservation. Annulation sans frais jusqu’à 24h avant le départ. En cas d’annulation à moins de 24h, les frais de service Amaro sont conservés.',
-      payOnSiteDescription: '0 FCFA à régler sur place (transport intégralement réglé).',
-      displayBreakdownFormula: isCircuitA
-        ? `Prix prestataire : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} + Frais de service Amaro : ${amaroFee.toLocaleString('fr-FR')} ${curLabel} = Total : ${totalClientPrice.toLocaleString('fr-FR')} ${curLabel}`
-        : `Prix direct prestataire conventionné : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} (aucun frais client ajouté)`,
+        'Paiement en ligne de votre transport. Annulation sans frais jusqu’à 24h avant le départ.',
+      payOnSiteDescription: '0 FCFA à régler sur place (transport réglé en ligne).',
+      displayBreakdownFormula: `Transport à régler en ligne : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel}`,
       commissionCircuitB,
     };
   }
 
   if (category === 'site' || category === 'translation') {
-    const depositPercent = 30;
-    const providerDeposit = Math.round(effectiveProviderPrice * 0.30);
-    const payNowAmount = providerDeposit + amaroFee;
-    const payOnSiteAmount = Math.round(effectiveProviderPrice * 0.70);
-
     return {
       category,
       circuit,
       providerPrice: effectiveProviderPrice,
-      amaroFee,
-      totalClientPrice,
-      depositRatePercent: depositPercent,
-      payNowAmount,
-      payOnSiteAmount,
+      amaroFee: 0,
+      totalClientPrice: effectiveProviderPrice,
+      depositRatePercent: 0,
+      payNowAmount: 0,
+      payOnSiteAmount: effectiveProviderPrice,
       cancellationRuleDescription:
-        'Acompte de 30% à la réservation (+ frais de service Amaro). Solde de 70% restant à régler directement sur place auprès du guide ou à l’entrée du site.',
-      payOnSiteDescription: `70% restant à payer sur place (${payOnSiteAmount.toLocaleString('fr-FR')} ${curLabel}) directement auprès du prestataire.`,
-      displayBreakdownFormula: isCircuitA
-        ? `Prix prestataire : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} + Frais de service Amaro : ${amaroFee.toLocaleString('fr-FR')} ${curLabel} = Total : ${totalClientPrice.toLocaleString('fr-FR')} ${curLabel} (Acompte 30% : ${payNowAmount.toLocaleString('fr-FR')} ${curLabel} · Solde 70% sur place : ${payOnSiteAmount.toLocaleString('fr-FR')} ${curLabel})`
-        : `Prix direct prestataire conventionné : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} (Acompte 30% : ${payNowAmount.toLocaleString('fr-FR')} ${curLabel} · Solde 70% sur place : ${payOnSiteAmount.toLocaleString('fr-FR')} ${curLabel})`,
+        'Réservé pour vous par AMARO — aucun paiement en ligne. Vous payez directement sur place selon le prix convenu avec le prestataire.',
+      payOnSiteDescription:
+        effectiveProviderPrice > 0
+          ? `À payer sur place selon le prix convenu avec le prestataire (repère : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel}).`
+          : 'À payer sur place selon le prix convenu avec le prestataire.',
+      displayBreakdownFormula:
+        'Réservé pour vous — Paiement sur place selon le prix convenu avec le prestataire (0 FCFA en ligne)',
       commissionCircuitB,
     };
   }
 
   if (category === 'restaurant') {
-    if (restaurantBookingType === 'menu_fixe') {
-      return {
-        category,
-        circuit,
-        providerPrice: effectiveProviderPrice,
-        amaroFee,
-        totalClientPrice,
-        payNowAmount: totalClientPrice,
-        payOnSiteAmount: 0,
-        isRestaurantFixedMenu: true,
-        cancellationRuleDescription:
-          'Paiement du menu fixe à la réservation (+ frais de service Amaro). Boissons et extras payés directement sur place.',
-        payOnSiteDescription: 'Boissons et extras payés sur place selon vos consommations.',
-        displayBreakdownFormula: isCircuitA
-          ? `Prix prestataire (menu fixe) : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} + Frais de service Amaro : ${amaroFee.toLocaleString('fr-FR')} ${curLabel} = Total : ${totalClientPrice.toLocaleString('fr-FR')} ${curLabel}`
-          : `Prix menu fixe conventionné : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} (boissons sur place)`,
-        commissionCircuitB,
-      };
-    }
-
-    // Cas 1: Table simple (réservation gratuite avec caution obligatoire de 5.000 FCFA)
-    const cautionAmount = 5000;
     return {
       category,
       circuit,
-      providerPrice: 0,
+      providerPrice: effectiveProviderPrice,
       amaroFee: 0,
-      totalClientPrice: 0,
-      payNowAmount: cautionAmount,
-      payOnSiteAmount: 0,
-      cautionAmount,
-      isRestaurantFreeTable: true,
+      totalClientPrice: effectiveProviderPrice,
+      payNowAmount: 0,
+      payOnSiteAmount: effectiveProviderPrice,
+      cautionAmount: 0,
+      isRestaurantFreeTable: restaurantBookingType !== 'menu_fixe',
+      isRestaurantFixedMenu: restaurantBookingType === 'menu_fixe',
       cancellationRuleDescription:
-        'Réservation de table gratuite. Caution obligatoire de 5 000 FCFA versée à la réservation. Si vous venez, la caution est déduite de votre addition finale. En cas de non-présentation (no-show), la caution est conservée par le restaurant.',
-      payOnSiteDescription:
-        'Repas payé sur place selon vos choix à la carte (caution de 5 000 FCFA déduite de votre addition finale).',
+        'Réservé pour vous par AMARO — aucun paiement en ligne. Vous payez directement sur place selon ce que vous consommez.',
+      payOnSiteDescription: 'À régler sur place au restaurant selon ce que vous consommez.',
       displayBreakdownFormula:
-        'Prix affiché : 0 FCFA (Réservation gratuite) · Caution de garantie : 5 000 FCFA (déductible de l’addition)',
+        'Réservé pour vous — Paiement sur place selon vos consommations (0 FCFA en ligne)',
       commissionCircuitB: 0,
     };
   }
 
-  // Fallback
+  // Fallback (shopping, wellness, etc.)
   return {
     category,
     circuit,
     providerPrice: effectiveProviderPrice,
-    amaroFee,
+    amaroFee: 0,
     totalClientPrice,
-    payNowAmount: totalClientPrice,
+    payNowAmount: effectiveProviderPrice,
     payOnSiteAmount: 0,
-    cancellationRuleDescription: 'Paiement à la réservation selon conditions du prestataire.',
+    cancellationRuleDescription: 'Selon conditions convenues avec le prestataire.',
     payOnSiteDescription: '0 FCFA à régler sur place.',
-    displayBreakdownFormula: isCircuitA
-      ? `Prix prestataire : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel} + Frais de service Amaro : ${amaroFee.toLocaleString('fr-FR')} ${curLabel} = Total : ${totalClientPrice.toLocaleString('fr-FR')} ${curLabel}`
-      : `Prix direct prestataire : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel}`,
+    displayBreakdownFormula: `Montant prestation : ${effectiveProviderPrice.toLocaleString('fr-FR')} ${curLabel}`,
     commissionCircuitB,
   };
 }
 
 /**
- * AFFICHAGE DU PRIX GLOBAL :
- * Calcule deux totaux distincts et transparents :
- * - "À PAYER MAINTENANT = Hôtel + Transport + Caution Restaurant + Frais de dossier 20.000f + Frais de service Amaro"
- * - "À PAYER SUR PLACE = Repas Restaurant selon choix + 70% Guide restant"
+ * POINT 6 — Totaux globaux client :
+ * - EN LIGNE = Hébergement + Transport + Frais de dossier et de réservation : 20 000 FCFA (brut)
+ * - SUR PLACE = Restauration (selon consommation) + Visites (selon prix convenu)
  */
 export function calculateGlobalJourneyTotals(params: {
   schedules: CategoryPaymentSchedule[];
@@ -1548,59 +1524,46 @@ export function calculateGlobalJourneyTotals(params: {
 
   let hotelTotal = 0;
   let transportTotal = 0;
-  let restaurantCautionTotal = 0;
-  let fixedMenuTotal = 0;
-  let guideDepositTotal = 0;
   let guideOnSiteTotal = 0;
-  let amaroFeesTotal = 0;
+  let restaurantOnSiteTotal = 0;
   let circuitBCommissionsTotal = 0;
 
   for (const s of params.schedules) {
-    amaroFeesTotal += s.amaroFee || 0;
     circuitBCommissionsTotal += s.commissionCircuitB || 0;
 
     if (s.category === 'accommodation') {
-      hotelTotal += s.providerPrice;
+      hotelTotal += s.payNowAmount ?? s.providerPrice;
     } else if (s.category === 'transport') {
-      transportTotal += s.providerPrice;
+      transportTotal += s.payNowAmount ?? s.providerPrice;
     } else if (s.category === 'restaurant') {
-      if (s.isRestaurantFixedMenu) {
-        fixedMenuTotal += s.providerPrice;
-      } else {
-        restaurantCautionTotal += s.cautionAmount || 5000;
-      }
+      restaurantOnSiteTotal += s.payOnSiteAmount ?? s.providerPrice;
     } else if (s.category === 'site' || s.category === 'translation') {
-      const deposit = Math.round(s.providerPrice * 0.30);
-      guideDepositTotal += deposit;
-      guideOnSiteTotal += Math.round(s.providerPrice * 0.70);
+      guideOnSiteTotal += s.payOnSiteAmount ?? s.providerPrice;
     } else {
-      hotelTotal += s.providerPrice;
+      hotelTotal += s.payNowAmount ?? s.providerPrice;
     }
   }
 
   const payNowTotal =
     hotelTotal +
     transportTotal +
-    restaurantCautionTotal +
-    fixedMenuTotal +
-    guideDepositTotal +
-    amaroFeesTotal +
     (dossierFeeDeducted ? 0 : dossierFee);
 
-  const payOnSiteTotal = guideOnSiteTotal;
+  const payOnSiteTotal = guideOnSiteTotal + restaurantOnSiteTotal;
 
   return {
     payNowTotal,
     payOnSiteTotal,
     hotelTotal,
     transportTotal,
-    restaurantCautionTotal,
-    fixedMenuTotal,
-    guideDepositTotal,
+    restaurantCautionTotal: 0,
+    fixedMenuTotal: 0,
+    guideDepositTotal: 0,
     guideOnSiteTotal,
-    amaroFeesTotal,
+    amaroFeesTotal: 0,
     dossierFeeXof: dossierFee,
     dossierFeeDeducted,
     circuitBCommissionsTotal,
   };
 }
+

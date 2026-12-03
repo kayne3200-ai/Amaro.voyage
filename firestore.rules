@@ -252,8 +252,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'title', 'countryCode', 'primaryCityId', 'startDate', 'endDate',
-          'travelersCount', 'totalBudget', 'dailyBudget', 'currency', 'preferencesNotes',
-          'status', 'dossierFeeStatus', 'dossierFeeAmountXof', 'dossierTxRef',
+          'travelersCount', 'adultsCount', 'childrenCount', 'totalBudget', 'dailyBudget', 'currency', 'preferencesNotes',
+          'status', 'dossierFeeStatus', 'dossierFeeAmountXof', 'dossierPaidAmountXof', 'feePaymentMethod', 'dossierProofImageDataUrl', 'dossierTxRef',
           'dossierPayerName', 'dossierPayerPhone', 'dossierDeclaredAt', 'dossierVerifiedAt',
           'dossierVerifiedBy', 'dossierRejectionReason', 'dossierFeeCredited',
           'termsAcceptedVersion', 'termsAcceptedAt', 'balanceDueAt', 'balanceDueDeadlineAt',
@@ -261,18 +261,22 @@ service cloud.firestore {
           'insuranceChecked', 'duplicatedFromFolderId', 'templateSourceFolderId',
           'dossierPaymentProvider', 'dossierOnlineCheckoutId', 'dossierReceiptNumber', 'dossierVerificationCode',
           'arrivalFlightTime', 'returnFlightTime', 'isUrgent', 'urgentReason',
-          'dossierFeeDueAt', 'dossierFeeReminderSentAt', 'preArrivalReminderSentAt', 'postDepartureReviewSentAt', 'createdAtIso',
+          'dossierFeeDueAt', 'dossierFeeReminderSentAt', 'preArrivalReminderSentAt', 'postDepartureReviewSentAt',
+          'recapConfirmedAt', 'recapConfirmedBy', 'enforceRecapGate', 'createdAtIso',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
         && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4
         && isValidId(data.primaryCityId)
-        && data.startDate is string && data.startDate.size() <= 20
-        && data.endDate is string && data.endDate.size() <= 20
+        && data.startDate is string && data.startDate.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && data.endDate is string && data.endDate.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && data.endDate > data.startDate
         && data.travelersCount is int && data.travelersCount >= 1 && data.travelersCount <= 50
-        && data.totalBudget is number && data.totalBudget >= 0 && data.totalBudget <= 1000000000
-        && data.dailyBudget is number && data.dailyBudget >= 0 && data.dailyBudget <= 1000000000
+        && (!('adultsCount' in data) || (data.adultsCount is int && data.adultsCount >= 1 && data.adultsCount <= 50))
+        && (!('childrenCount' in data) || (data.childrenCount is int && data.childrenCount >= 0 && data.childrenCount <= 50))
+        && data.totalBudget is number && data.totalBudget > 0 && data.totalBudget <= 1000000000
+        && data.dailyBudget is number && data.dailyBudget > 0 && data.dailyBudget <= data.totalBudget && data.dailyBudget <= 1000000000
         && isValidCurrency(data.currency)
         && data.preferencesNotes is string && data.preferencesNotes.size() <= 1000
         && data.status is string && data.status in [
@@ -285,6 +289,9 @@ service cloud.firestore {
         && (!('dossierFeeStatus' in data) || (data.dossierFeeStatus is string && data.dossierFeeStatus in [
           'not_required', 'not_requested', 'pending', 'declared', 'in_verification', 'validated', 'rejected', 'refund_pending', 'refunded'
         ]))
+        && (!('dossierPaidAmountXof' in data) || (data.dossierPaidAmountXof is number && data.dossierPaidAmountXof >= 0 && data.dossierPaidAmountXof <= 100000000))
+        && (!('feePaymentMethod' in data) || (data.feePaymentMethod is string && data.feePaymentMethod.size() <= 40))
+        && (!('dossierProofImageDataUrl' in data) || (data.dossierProofImageDataUrl is string && data.dossierProofImageDataUrl.size() <= 460000))
         && (!('templateSourceFolderId' in data) || (data.templateSourceFolderId is string && data.templateSourceFolderId.size() <= 128))
         && (!('dossierPaymentProvider' in data) || (data.dossierPaymentProvider is string && data.dossierPaymentProvider.size() <= 40))
         && (!('dossierOnlineCheckoutId' in data) || (data.dossierOnlineCheckoutId is string && data.dossierOnlineCheckoutId.size() <= 160))
@@ -298,6 +305,9 @@ service cloud.firestore {
         && (!('dossierFeeReminderSentAt' in data) || (data.dossierFeeReminderSentAt is string && data.dossierFeeReminderSentAt.size() <= 40))
         && (!('preArrivalReminderSentAt' in data) || (data.preArrivalReminderSentAt is string && data.preArrivalReminderSentAt.size() <= 40))
         && (!('postDepartureReviewSentAt' in data) || (data.postDepartureReviewSentAt is string && data.postDepartureReviewSentAt.size() <= 40))
+        && (!('recapConfirmedAt' in data) || (data.recapConfirmedAt is string && data.recapConfirmedAt.size() <= 40))
+        && (!('recapConfirmedBy' in data) || (data.recapConfirmedBy is string && data.recapConfirmedBy.size() <= 128))
+        && (!('enforceRecapGate' in data) || data.enforceRecapGate is bool)
         && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -446,7 +456,12 @@ service cloud.firestore {
         && data.cityId == svc.cityId
         && data.currency == svc.currency
         && data.participants >= 1
-        && data.participants <= svc.capacity
+        && (
+          data.category == 'transport'
+          || (data.category == 'accommodation' && data.participants <= 5)
+          || data.participants <= svc.capacity
+          || ('selectedOffersJson' in data && data.pricingSnapshot.matches('.*"verifiedByServer":true.*'))
+        )
         && (
           isWithinCurrencyTolerance(data.providerPrice, svc.priceAmount * data.participants, data.currency)
           || ('selectedOffersJson' in data && data.pricingSnapshot.matches('.*"verifiedByServer":true.*'))
@@ -519,8 +534,9 @@ service cloud.firestore {
           'selectedOffersJson', 'hasPriceToVerify', 'checkOutDate', 'transportScope',
           'pickupLocation', 'dropoffLocation',
           'isPartialAcceptance', 'requestedUnitsTotal', 'acceptedUnitsTotal',
-          'clientTxRef', 'paymentMethodDeclared',
+          'clientTxRef', 'paymentMethodDeclared', 'clientPayerPhone', 'clientPaidAmountXof', 'clientProofImageDataUrl',
           'onlinePaymentProvider', 'onlineCheckoutId', 'onlinePaymentRef', 'paymentVerifiedAtIso',
+          'payNowAmount', 'payOnSiteAmount', 'cancellationRule', 'restaurantBookingType', 'restaurantCautionXof', 'noShow', 'refundStatus',
           'availabilityStatus', 'isUrgent', 'urgentReason',
           'createdAt', 'updatedAt'
         ])
@@ -572,10 +588,20 @@ service cloud.firestore {
         && (!('acceptedUnitsTotal' in data) || (data.acceptedUnitsTotal is int && data.acceptedUnitsTotal >= 0 && data.acceptedUnitsTotal <= 100))
         && (!('clientTxRef' in data) || (data.clientTxRef is string && data.clientTxRef.size() <= 120))
         && (!('paymentMethodDeclared' in data) || (data.paymentMethodDeclared is string && data.paymentMethodDeclared.size() <= 80))
+        && (!('clientPayerPhone' in data) || (data.clientPayerPhone is string && data.clientPayerPhone.size() <= 40))
+        && (!('clientPaidAmountXof' in data) || (data.clientPaidAmountXof is number && data.clientPaidAmountXof >= 0 && data.clientPaidAmountXof <= 1000000000))
+        && (!('clientProofImageDataUrl' in data) || (data.clientProofImageDataUrl is string && data.clientProofImageDataUrl.size() <= 460000))
         && (!('onlinePaymentProvider' in data) || (data.onlinePaymentProvider is string && data.onlinePaymentProvider.size() <= 40))
         && (!('onlineCheckoutId' in data) || (data.onlineCheckoutId is string && data.onlineCheckoutId.size() <= 160))
         && (!('onlinePaymentRef' in data) || (data.onlinePaymentRef is string && data.onlinePaymentRef.size() <= 160))
         && (!('paymentVerifiedAtIso' in data) || (data.paymentVerifiedAtIso is string && data.paymentVerifiedAtIso.size() <= 40))
+        && (!('payNowAmount' in data) || (data.payNowAmount is number && data.payNowAmount >= 0 && data.payNowAmount <= 1000000000))
+        && (!('payOnSiteAmount' in data) || (data.payOnSiteAmount is number && data.payOnSiteAmount >= 0 && data.payOnSiteAmount <= 1000000000))
+        && (!('cancellationRule' in data) || (data.cancellationRule is string && data.cancellationRule.size() <= 500))
+        && (!('restaurantBookingType' in data) || (data.restaurantBookingType is string && data.restaurantBookingType in ['table_simple', 'menu_fixe']))
+        && (!('restaurantCautionXof' in data) || (data.restaurantCautionXof is number && data.restaurantCautionXof >= 0))
+        && (!('noShow' in data) || data.noShow is bool)
+        && (!('refundStatus' in data) || (data.refundStatus is string && data.refundStatus in ['none', 'automatic_refund_initiated', 'refunded']))
         && (!('availabilityStatus' in data) || (data.availabilityStatus is string && data.availabilityStatus in ['confirmed', 'a_confirmer']))
         && (!('isUrgent' in data) || data.isUrgent is bool)
         && (!('urgentReason' in data) || (data.urgentReason is string && data.urgentReason.size() <= 240))
@@ -730,6 +756,79 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDiscoveryPost(data) {
+      return data.keys().hasAll([
+          'authorId', 'signature', 'countryCode', 'cityId', 'category', 'rubric',
+          'title', 'body', 'photoUrl', 'photoSource', 'photoVerified',
+          'linkedServiceId', 'linkedServiceTitle', 'status',
+          'viewsCount', 'serviceClicksCount', 'likesCount', 'heartsCount',
+          'commentsCount', 'sharesCount', 'reportsCount', 'isDemoData',
+          'createdAtIso', 'updatedAtIso'
+        ])
+        && data.keys().hasOnly([
+          'authorId', 'signature', 'countryCode', 'cityId', 'category', 'rubric',
+          'title', 'body', 'photoUrl', 'photoSource', 'photoVerified',
+          'linkedServiceId', 'linkedServiceTitle', 'status', 'scheduledForIso', 'publishedAtIso',
+          'viewsCount', 'serviceClicksCount', 'likesCount', 'heartsCount',
+          'commentsCount', 'sharesCount', 'reportsCount', 'lastCommentId', 'isDemoData',
+          'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.authorId)
+        && data.signature == 'AMARO.VOYAGE'
+        && data.countryCode == 'CI'
+        && isValidId(data.cityId)
+        && isValidCategory(data.category)
+        && data.rubric in ['une_ville_3_idees', 'le_saviez_vous', 'astuce_pratique', 'parc_et_nature', 'a_table']
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 10 && data.body.size() <= 2000
+        && data.photoUrl is string && data.photoUrl.size() <= 600
+        && data.photoSource is string && data.photoSource.size() <= 500
+        && data.photoVerified is bool
+        && isValidId(data.linkedServiceId)
+        && data.linkedServiceTitle is string && data.linkedServiceTitle.size() >= 2 && data.linkedServiceTitle.size() <= 160
+        && data.status in ['draft', 'scheduled', 'published', 'hidden']
+        && (data.status != 'published' || (data.photoVerified == true && data.photoUrl.size() > 8 && data.photoSource.size() > 5))
+        && (!('scheduledForIso' in data) || (data.scheduledForIso is string && data.scheduledForIso.size() <= 40))
+        && (!('publishedAtIso' in data) || (data.publishedAtIso is string && data.publishedAtIso.size() <= 40))
+        && data.viewsCount is int && data.viewsCount >= 0
+        && data.serviceClicksCount is int && data.serviceClicksCount >= 0
+        && data.likesCount is int && data.likesCount >= 0
+        && data.heartsCount is int && data.heartsCount >= 0
+        && data.commentsCount is int && data.commentsCount >= 0
+        && data.sharesCount is int && data.sharesCount >= 0
+        && data.reportsCount is int && data.reportsCount >= 0
+        && (!('lastCommentId' in data) || isValidId(data.lastCommentId))
+        && data.isDemoData is bool
+        && data.createdAtIso is string && data.createdAtIso.size() <= 40
+        && data.updatedAtIso is string && data.updatedAtIso.size() <= 40;
+    }
+
+    function isValidDiscoveryComment(data) {
+      return data.keys().hasAll([
+          'postId', 'authorId', 'authorName', 'text', 'moderationStatus', 'reportsCount', 'isDemoData', 'createdAtIso'
+        ])
+        && data.keys().hasOnly([
+          'postId', 'authorId', 'authorName', 'text', 'moderationStatus', 'reportsCount', 'isDemoData',
+          'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.postId)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 800
+        && data.moderationStatus in ['approved', 'hidden', 'rejected']
+        && data.reportsCount is int && data.reportsCount >= 0
+        && data.isDemoData is bool
+        && data.createdAtIso is string && data.createdAtIso.size() <= 40;
+    }
+
+    function isValidDiscoveryEvent(data) {
+      return data.keys().hasAll(['postId', 'eventType', 'createdAtIso'])
+        && data.keys().hasOnly(['postId', 'eventType', 'createdAtIso', 'createdAt'])
+        && isValidId(data.postId)
+        && data.eventType in ['view', 'service_click']
+        && data.createdAtIso is string && data.createdAtIso.size() <= 40;
+    }
+
     function isValidFinancialArchive(data) {
       return data.keys().hasAll([
           'reservationOrFolderRef', 'transactionRef', 'amount', 'currency',
@@ -794,7 +893,10 @@ service cloud.firestore {
           'countryCode', 'commissionPercent', 'serviceFeeFlat', 'taxPercent', 'currency',
           'partnerCommissionPercent', 'attributionWindowDays', 'attributionModel',
           'partnerMarginPercent', 'directoryMarginPercent', 'dossierFeeXof', 'dossierFeeAmount',
-          'dossierVerificationHours', 'dossierFeeDeadlineHours', 'minAdvanceHours', 'providerResponseHours', 'balancePaymentHours',
+          'dossierVerificationHours', 'dossierFeeDeadlineHours', 'minAdvanceHours',
+          'minBookingAdvanceDays', 'maxStayNights', 'maxTravelersPerFolder',
+          'ciBudgetMinPerTravelerDayXof', 'ciBudgetMaxPerTravelerDayXof',
+          'providerResponseHours', 'balancePaymentHours',
           'maxPendingPaymentFolders', 'abandonmentRiskThreshold', 'alternativeBudgetTolerancePercent',
           'maxVisitsCityChangeDay', 'maxVisitsSameCityDay', 'freeTimeBlocksPerDay',
           'includeDossierFeeInAffiliateBase', 'localContributionPercent', 'localContributionLabel',
@@ -823,6 +925,11 @@ service cloud.firestore {
         && (!('orangeMoneyNumber' in data) || (data.orangeMoneyNumber is string && data.orangeMoneyNumber.size() <= 80))
         && (!('mtnMoneyNumber' in data) || (data.mtnMoneyNumber is string && data.mtnMoneyNumber.size() <= 80))
         && (!('minAdvanceHours' in data) || (data.minAdvanceHours is number && data.minAdvanceHours >= 0 && data.minAdvanceHours <= 720))
+        && (!('minBookingAdvanceDays' in data) || (data.minBookingAdvanceDays is number && data.minBookingAdvanceDays >= 0 && data.minBookingAdvanceDays <= 90))
+        && (!('maxStayNights' in data) || (data.maxStayNights is number && data.maxStayNights >= 1 && data.maxStayNights <= 365))
+        && (!('maxTravelersPerFolder' in data) || (data.maxTravelersPerFolder is number && data.maxTravelersPerFolder >= 1 && data.maxTravelersPerFolder <= 50))
+        && (!('ciBudgetMinPerTravelerDayXof' in data) || (data.ciBudgetMinPerTravelerDayXof is number && data.ciBudgetMinPerTravelerDayXof >= 1000 && data.ciBudgetMinPerTravelerDayXof <= 10000000))
+        && (!('ciBudgetMaxPerTravelerDayXof' in data) || (data.ciBudgetMaxPerTravelerDayXof is number && data.ciBudgetMaxPerTravelerDayXof >= 1000 && data.ciBudgetMaxPerTravelerDayXof <= 100000000))
         && (!('dossierFeeDeadlineHours' in data) || (data.dossierFeeDeadlineHours is number && data.dossierFeeDeadlineHours >= 1 && data.dossierFeeDeadlineHours <= 336))
         && isValidId(data.updatedBy)
         && data.createdAt is timestamp
@@ -1304,10 +1411,12 @@ service cloud.firestore {
             && (!(incoming().dossierFeeStatus in ['validated', 'refunded']) || existing().dossierFeeStatus == incoming().dossierFeeStatus)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'countryCode', 'primaryCityId', 'startDate', 'endDate',
-              'travelersCount', 'totalBudget', 'dailyBudget', 'currency',
+              'travelersCount', 'adultsCount', 'childrenCount', 'totalBudget', 'dailyBudget', 'currency',
               'preferencesNotes', 'status', 'dossierFeeStatus', 'dossierFeeAmountXof',
+              'dossierPaidAmountXof', 'feePaymentMethod', 'dossierProofImageDataUrl',
               'dossierTxRef', 'dossierPayerName', 'dossierPayerPhone', 'dossierDeclaredAt',
               'arrivalFlightTime', 'returnFlightTime',
+              'recapConfirmedAt', 'recapConfirmedBy',
               'termsAcceptedVersion', 'termsAcceptedAt', 'insuranceChecked', 'updatedAt'
             ]))
           || isAdmin()
@@ -1398,7 +1507,7 @@ service cloud.firestore {
           && incoming().ownerId == request.auth.uid
           && isValidCategory(incoming().category)
           && incoming().label is string && incoming().label.size() >= 1 && incoming().label.size() <= 160
-          && incoming().amount is number && incoming().amount >= 0 && incoming().amount <= 1000000000
+          && incoming().amount is number && incoming().amount > 0 && incoming().amount <= 1000000000
           && isValidCurrency(incoming().currency)
           && get(/databases/$(database)/documents/journey_folders/$(folderId)).data.ownerId == request.auth.uid;
 
@@ -1552,7 +1661,10 @@ service cloud.firestore {
             && existing().status in ['accepted', 'awaiting_payment', 'confirmed']
             && incoming().status == 'awaiting_payment'
             && incoming().paymentStatus == 'initiated'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'clientTxRef', 'paymentMethodDeclared',
+              'clientPayerPhone', 'clientPaidAmountXof', 'clientProofImageDataUrl', 'updatedAt'
+            ]))
           || isAdmin()
         );
 
@@ -2015,10 +2127,14 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(shareId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
-    // --- 18. Verified Post-Stay Traveler Reviews ---
+    // --- 18. Verified Post-Stay Traveler Reviews & Provider Replies ---
     match /traveler_reviews/{reviewId} {
       allow get: if isValidId(reviewId)
-        && (existing().moderationStatus == 'approved' || (isSignedIn() && (existing().clientId == request.auth.uid || isAdmin())));
+        && (
+          (existing().moderationStatus == 'approved' && (!('isDemoData' in existing()) || existing().isDemoData == false))
+          || (isSignedIn() && existing().clientId == request.auth.uid && (!('isDemoData' in existing()) || existing().isDemoData == false))
+          || isAdmin()
+        );
       allow list: if existing().moderationStatus == 'approved'
         || (isSignedIn() && existing().clientId == request.auth.uid)
         || isBootstrappedAdmin();
@@ -2030,12 +2146,36 @@ service cloud.firestore {
         && isValidId(incoming().serviceId)
         && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
         && incoming().comment is string && incoming().comment.size() >= 3 && incoming().comment.size() <= 2000
-        && incoming().moderationStatus == 'pending'
-        && exists(/databases/$(database)/documents/reservations/$(incoming().reservationId))
-        && get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.clientId == request.auth.uid
-        && get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.status == 'confirmed';
+        && (
+          (
+            incoming().moderationStatus == 'pending'
+            && (!('isDemoData' in incoming()) || incoming().isDemoData == false)
+            && exists(/databases/$(database)/documents/reservations/$(incoming().reservationId))
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.clientId == request.auth.uid
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.status == 'confirmed'
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservationId)).data.paymentStatus == 'succeeded'
+          )
+          || (
+            isAdmin()
+            && incoming().moderationStatus == 'demo_preview'
+            && incoming().isDemoData == true
+          )
+        );
 
-      allow update, delete: if isAdmin() && isValidId(reviewId);
+      allow update: if isValidId(reviewId) && (
+        isAdmin()
+        || (
+          isVerifiedUser()
+          && existing().moderationStatus == 'approved'
+          && (!('isDemoData' in existing()) || existing().isDemoData == false)
+          && 'providerOwnerId' in existing()
+          && existing().providerOwnerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['providerReply', 'providerReplyAtIso', 'providerReplyAuthorName', 'updatedAt'])
+          && incoming().providerReply is string && incoming().providerReply.size() >= 2 && incoming().providerReply.size() <= 1500
+        )
+      );
+
+      allow delete: if isAdmin() && isValidId(reviewId);
     }
 
     // --- 19. Private Post-Stay Thank-You Notes for Providers ---
@@ -2293,6 +2433,189 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(sessionId) && (existing().clientId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().clientId == request.auth.uid || isBootstrappedAdmin());
       allow create, update, delete: if false;
+    }
+
+    // --- 26. Official Côte d'Ivoire Discoveries Feed (AMARO.VOYAGE Editorial + Real Reactions + Strict Demo Isolation) ---
+    match /discovery_posts/{postId} {
+      allow get: if isValidId(postId)
+        && ((existing().status == 'published' && existing().isDemoData == false) || isAdmin());
+      allow list: if (existing().status == 'published' && existing().isDemoData == false) || isBootstrappedAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(postId)
+        && isValidDiscoveryPost(incoming())
+        && incoming().viewsCount == 0
+        && incoming().serviceClicksCount == 0
+        && incoming().likesCount == 0
+        && incoming().heartsCount == 0
+        && incoming().commentsCount == 0
+        && incoming().sharesCount == 0
+        && incoming().reportsCount == 0;
+
+      allow update: if isValidId(postId) && isValidDiscoveryPost(incoming()) && (
+        isAdmin()
+        || (
+          isVerifiedUser()
+          && existing().status == 'published'
+          && existing().isDemoData == false
+          && incoming().isDemoData == false
+          && incoming().status == existing().status
+          && incoming().authorId == existing().authorId
+          && incoming().linkedServiceId == existing().linkedServiceId
+          && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'heartsCount', 'updatedAtIso', 'updatedAt'])
+              && existsAfter(/databases/$(database)/documents/discovery_posts/$(postId)/reactions/$(request.auth.uid))
+              && (
+                (incoming().likesCount == existing().likesCount + 1 && incoming().heartsCount == existing().heartsCount)
+                || (incoming().heartsCount == existing().heartsCount + 1 && incoming().likesCount == existing().likesCount)
+                || (existing().likesCount > 0 && incoming().likesCount == existing().likesCount - 1 && incoming().heartsCount == existing().heartsCount + 1)
+                || (existing().heartsCount > 0 && incoming().heartsCount == existing().heartsCount - 1 && incoming().likesCount == existing().likesCount + 1)
+              )
+            )
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'heartsCount', 'updatedAtIso', 'updatedAt'])
+              && !existsAfter(/databases/$(database)/documents/discovery_posts/$(postId)/reactions/$(request.auth.uid))
+              && exists(/databases/$(database)/documents/discovery_posts/$(postId)/reactions/$(request.auth.uid))
+              && (
+                (existing().likesCount > 0 && incoming().likesCount == existing().likesCount - 1 && incoming().heartsCount == existing().heartsCount)
+                || (existing().heartsCount > 0 && incoming().heartsCount == existing().heartsCount - 1 && incoming().likesCount == existing().likesCount)
+              )
+            )
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'lastCommentId', 'updatedAtIso', 'updatedAt'])
+              && incoming().commentsCount == existing().commentsCount + 1
+              && 'lastCommentId' in incoming()
+              && isValidId(incoming().lastCommentId)
+              && !exists(/databases/$(database)/documents/discovery_posts/$(postId)/comments/$(incoming().lastCommentId))
+              && existsAfter(/databases/$(database)/documents/discovery_posts/$(postId)/comments/$(incoming().lastCommentId))
+              && getAfter(/databases/$(database)/documents/discovery_posts/$(postId)/comments/$(incoming().lastCommentId)).data.authorId == request.auth.uid
+            )
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'updatedAtIso', 'updatedAt'])
+              && incoming().sharesCount == existing().sharesCount + 1
+              && !exists(/databases/$(database)/documents/discovery_posts/$(postId)/shares/$(request.auth.uid))
+              && existsAfter(/databases/$(database)/documents/discovery_posts/$(postId)/shares/$(request.auth.uid))
+            )
+            || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['reportsCount', 'updatedAtIso', 'updatedAt'])
+              && incoming().reportsCount == existing().reportsCount + 1
+            )
+          )
+        )
+      );
+
+      allow delete: if isAdmin() && isValidId(postId);
+
+      match /reactions/{userId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
+
+        allow create, update: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && incoming().keys().hasAll(['postId', 'userId', 'type', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['postId', 'userId', 'type', 'createdAt', 'updatedAt'])
+          && incoming().postId == postId
+          && incoming().userId == request.auth.uid
+          && incoming().type in ['like', 'heart']
+          && exists(/databases/$(database)/documents/discovery_posts/$(postId))
+          && get(/databases/$(database)/documents/discovery_posts/$(postId)).data.status == 'published'
+          && get(/databases/$(database)/documents/discovery_posts/$(postId)).data.isDemoData == false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(userId)
+          && (userId == request.auth.uid || isAdmin());
+      }
+
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId) && (
+          (existing().moderationStatus == 'approved' && existing().isDemoData == false)
+          || (isSignedIn() && existing().authorId == request.auth.uid && existing().isDemoData == false)
+          || isAdmin()
+        );
+        allow list: if (existing().moderationStatus == 'approved' && existing().isDemoData == false)
+          || (isSignedIn() && existing().authorId == request.auth.uid && existing().isDemoData == false)
+          || isBootstrappedAdmin();
+
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(commentId)
+          && isValidDiscoveryComment(incoming())
+          && incoming().postId == postId
+          && incoming().authorId == request.auth.uid
+          && incoming().moderationStatus == 'approved'
+          && (incoming().isDemoData == false || isAdmin())
+          && exists(/databases/$(database)/documents/discovery_posts/$(postId))
+          && (get(/databases/$(database)/documents/discovery_posts/$(postId)).data.status == 'published' || isAdmin());
+
+        allow update: if isValidId(postId) && isValidId(commentId) && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && existing().isDemoData == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reportsCount', 'updatedAt'])
+            && incoming().reportsCount == existing().reportsCount + 1
+          )
+        );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(commentId)
+          && ((existing().authorId == request.auth.uid && existing().isDemoData == false) || isAdmin());
+      }
+
+      match /shares/{userId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && incoming().keys().hasAll(['postId', 'userId', 'createdAt'])
+          && incoming().keys().hasOnly(['postId', 'userId', 'createdAt'])
+          && incoming().postId == postId
+          && incoming().userId == request.auth.uid
+          && exists(/databases/$(database)/documents/discovery_posts/$(postId))
+          && get(/databases/$(database)/documents/discovery_posts/$(postId)).data.status == 'published'
+          && get(/databases/$(database)/documents/discovery_posts/$(postId)).data.isDemoData == false;
+
+        allow delete: if isAdmin() && isValidId(postId) && isValidId(userId);
+      }
+
+      match /reports/{reportId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(reportId) && (existing().reporterId == request.auth.uid || isAdmin());
+        allow list: if isBootstrappedAdmin();
+
+        allow create: if isVerifiedUser()
+          && isValidId(postId)
+          && isValidId(reportId)
+          && incoming().postId == postId
+          && incoming().reporterId == request.auth.uid
+          && incoming().targetType in ['post', 'comment']
+          && incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 400
+          && incoming().status == 'open'
+          && exists(/databases/$(database)/documents/discovery_posts/$(postId));
+
+        allow update, delete: if isAdmin() && isValidId(postId) && isValidId(reportId);
+      }
+    }
+
+    // --- 27. Discovery Views & Service Clicks Real Tracking Events ---
+    match /discovery_events/{eventId} {
+      allow get: if isAdmin() && isValidId(eventId);
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isValidId(eventId)
+        && isValidDiscoveryEvent(incoming())
+        && exists(/databases/$(database)/documents/discovery_posts/$(incoming().postId))
+        && get(/databases/$(database)/documents/discovery_posts/$(incoming().postId)).data.status == 'published'
+        && get(/databases/$(database)/documents/discovery_posts/$(incoming().postId)).data.isDemoData == false;
+
+      allow update, delete: if isAdmin() && isValidId(eventId);
     }
   }
 }

@@ -90,17 +90,61 @@ export function inferTransportScope(input: {
   return 'single_day';
 }
 
+export function isSimpleAirportTransfer(slot: {
+  serviceId?: string;
+  serviceTitle?: string;
+  transportScope?: TransportScope;
+  date?: string;
+  checkOutDate?: string;
+}): boolean {
+  const scope = slot.transportScope || inferTransportScope(slot);
+  if (scope === 'multi_day') return false;
+  if (slot.checkOutDate && slot.date && slot.checkOutDate > slot.date) return false;
+  const text = `${slot.serviceId || ''} ${slot.serviceTitle || ''}`.toLowerCase();
+  return (
+    text.includes('aeroport') ||
+    text.includes('aéroport') ||
+    text.includes('airport') ||
+    text.includes('transfert') ||
+    text.includes('navette')
+  );
+}
+
 export function isDateCoveredByTransport(
   slot: { date: string; checkOutDate?: string; transportScope?: TransportScope; serviceId?: string; serviceTitle?: string },
   targetDate: string
 ): boolean {
   if (!slot.date || !targetDate) return false;
+  if (isSimpleAirportTransfer(slot)) {
+    return false;
+  }
   const scope = inferTransportScope(slot);
   if (scope === 'multi_day') {
     const end = slot.checkOutDate && slot.checkOutDate >= slot.date ? slot.checkOutDate : slot.date;
     return targetDate >= slot.date && targetDate <= end;
   }
   return slot.date === targetDate;
+}
+
+export function getBlockingTransportForDate<
+  T extends {
+    id?: string;
+    category: ServiceCategory;
+    date: string;
+    checkOutDate?: string;
+    transportScope?: TransportScope;
+    serviceId?: string;
+    serviceTitle: string;
+  }
+>(slots: T[], targetDate: string): T | null {
+  if (!targetDate) return null;
+  for (const s of slots) {
+    if (s.category !== 'transport') continue;
+    if (isDateCoveredByTransport(s, targetDate)) {
+      return s;
+    }
+  }
+  return null;
 }
 
 export function checkTransportCoverageConflict(
@@ -136,15 +180,11 @@ export function checkTransportCoverageConflict(
       ? candidate.checkOutDate
       : candStart;
 
-  const candText = `${candidate.serviceId || ''} ${candidate.serviceTitle || ''}`.toLowerCase();
-  const candIsAirportTransfer =
-    candText.includes('aeroport') ||
-    candText.includes('aéroport') ||
-    candText.includes('transfert arrivée') ||
-    candText.includes('transfert retour');
+  const candIsAirportTransfer = isSimpleAirportTransfer(candidate);
 
   for (const ex of existingTransports) {
     const exScope = inferTransportScope(ex);
+    const exIsAirport = isSimpleAirportTransfer(ex);
     const exStart = ex.date;
     const exEnd =
       exScope === 'multi_day' && ex.checkOutDate && ex.checkOutDate >= exStart
@@ -154,23 +194,28 @@ export function checkTransportCoverageConflict(
     const overlapsDateRange = candStart <= exEnd && candEnd >= exStart;
     if (!overlapsDateRange) continue;
 
+    // Point 3 Exception : un simple transfert aéroport -> hôtel ne bloque PAS les autres jours ni une location de voiture
+    if (exIsAirport) {
+      if (candIsAirportTransfer && candStart === exStart) {
+        return `Un transfert aéroport (« ${ex.serviceTitle} ») est déjà choisi pour le ${candStart}. Vous pouvez seulement modifier la réservation existante.`;
+      }
+      continue;
+    }
+
     if (exScope === 'multi_day') {
-      return `Un transport multi-jours (« ${ex.serviceTitle} », du ${exStart} au ${exEnd}) couvre déjà cette date. Modifiez-le depuis votre dossier au lieu d’en ajouter un autre.`;
+      return `Un transport multi-jours (« ${ex.serviceTitle} », du ${exStart} au ${exEnd}) couvre déjà cette période. Le bouton est bloqué jusqu’au jour suivant la fin de location ; vous pouvez seulement modifier la réservation existante.`;
     }
     if (candScope === 'multi_day') {
-      return `Une location multi-jours du ${candStart} au ${candEnd} chevauche un transport déjà prévu (« ${ex.serviceTitle} » le ${exStart}).`;
+      return `Une location multi-jours du ${candStart} au ${candEnd} chevauche un transport déjà prévu (« ${ex.serviceTitle} » le ${exStart}). Modifiez la réservation existante.`;
     }
     if (exScope === 'daily' || candScope === 'daily') {
       if (candIsAirportTransfer && exStart === candStart) {
         continue;
       }
-      return `Un transport journalier (« ${ex.serviceTitle} ») est déjà prévu pour le ${candStart}. Vous pouvez le modifier tant qu’il n’est pas payé.`;
+      return `Un transport journalier (« ${ex.serviceTitle} ») est déjà prévu pour le ${candStart}. Vous pouvez seulement modifier la réservation existante.`;
     }
-    // Both single_day on the same day: allow distinct arrival/departure times, block duplicate same-type transfer
-    const exText = `${ex.serviceId || ''} ${ex.serviceTitle || ''}`.toLowerCase();
-    const exIsAirport = exText.includes('aeroport') || exText.includes('aéroport');
     if (candIsAirportTransfer && exIsAirport && candStart === exStart) {
-      return `Un transfert aéroport (« ${ex.serviceTitle} ») est déjà choisi pour le ${candStart}. Utilisez « Modifier » pour le remplacer.`;
+      return `Un transfert aéroport (« ${ex.serviceTitle} ») est déjà choisi pour le ${candStart}. Vous pouvez seulement modifier la réservation existante.`;
     }
   }
   return null;
@@ -180,6 +225,263 @@ export interface AvailableTimeSlotOption {
   startTime: string;
   endTime: string;
   label: string;
+}
+
+export interface TimeSlotMatrixEntry extends AvailableTimeSlotOption {
+  available: boolean;
+  reason?: string;
+}
+
+function getSlotBoundsAndSameDay(params: {
+  existingItems: JourneyItemDoc[];
+  date: string;
+  cityId: string;
+  category: ServiceCategory;
+  durationMinutes: number;
+  folderStartDate?: string;
+  folderEndDate?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  openingHours?: string;
+  excludeItemId?: string;
+  isReturnTransport?: boolean;
+  serviceId?: string;
+  serviceTitle?: string;
+}) {
+  const dur = Math.max(30, Math.round(Number(params.durationMinutes || 90)));
+  const sameDayActive = params.existingItems
+    .filter(
+      (it) =>
+        it.date === params.date &&
+        it.category !== 'accommodation' &&
+        !it.isFreeTimeBlock &&
+        (!params.excludeItemId || it.id !== params.excludeItemId)
+    )
+    .map((it) => {
+      const s = toMinutes(it.startTime);
+      const d = Math.max(30, Number(it.durationMinutes || 60));
+      return {
+        start: s,
+        end: s + d,
+        cityId: it.cityId,
+        serviceTitle: it.serviceTitle || 'Prestation',
+      };
+    });
+
+  const cleanHours = String(params.openingHours || '').trim();
+  const hasExplicitHours = /^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(cleanHours);
+  let hoursOpen = 6 * 60;
+  let hoursClose = 22 * 60 + 30;
+  if (hasExplicitHours) {
+    const [rawS, rawE] = cleanHours.split('-').map((s) => s.trim());
+    hoursOpen = Math.max(6 * 60, toMinutes(rawS));
+    hoursClose = Math.min(23 * 60 + 30, toMinutes(rawE));
+  }
+
+  const isArrivalDay = Boolean(params.folderStartDate && params.date === params.folderStartDate);
+  const isDepartureDay = Boolean(params.folderEndDate && params.date === params.folderEndDate);
+  const isAirportTransfer =
+    params.category === 'transport' && (isArrivalDay || isDepartureDay || params.isReturnTransport);
+
+  // Point 4 : Le jour d'arrivée, le transport démarre au plus tôt 1 h à 2 h après l'atterrissage.
+  const arrivalEarliestStart =
+    isArrivalDay && params.arrivalFlightTime
+      ? params.category === 'transport' && !params.isReturnTransport
+        ? toMinutes(params.arrivalFlightTime) + 60
+        : params.category !== 'transport'
+        ? toMinutes(params.arrivalFlightTime) + 180
+        : null
+      : null;
+
+  const returnLatestCutoff =
+    isDepartureDay && params.returnFlightTime
+      ? toMinutes(params.returnFlightTime) - 240
+      : null;
+
+  return {
+    dur,
+    sameDayActive,
+    hasExplicitHours,
+    hoursOpen,
+    hoursClose,
+    isArrivalDay,
+    isAirportTransfer,
+    isDepartureDay,
+    arrivalEarliestStart,
+    returnLatestCutoff,
+  };
+}
+
+/**
+ * B3: Validates a specific candidate time HH:MM against flight margins, opening hours,
+ * and same-day schedule / inter-city road buffers.
+ */
+export function validateCandidateSlotTime(params: {
+  existingItems: JourneyItemDoc[];
+  date: string;
+  startTime: string;
+  cityId: string;
+  category: ServiceCategory;
+  durationMinutes: number;
+  folderStartDate?: string;
+  folderEndDate?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  openingHours?: string;
+  excludeItemId?: string;
+  isReturnTransport?: boolean;
+  serviceId?: string;
+  serviceTitle?: string;
+}): { valid: boolean; reason?: string } {
+  if (params.category === 'accommodation') {
+    return { valid: true };
+  }
+  if (!/^\d{2}:\d{2}$/.test(String(params.startTime || '').trim())) {
+    return { valid: false, reason: 'Indiquez une heure valide au format HH:MM.' };
+  }
+
+  const bounds = getSlotBoundsAndSameDay(params);
+  const start = toMinutes(params.startTime);
+  const end = start + bounds.dur;
+
+  if (bounds.arrivalEarliestStart !== null && start < bounds.arrivalEarliestStart) {
+    if (params.category === 'transport') {
+      return {
+        valid: false,
+        reason: `Trop tôt après votre atterrissage (${params.arrivalFlightTime}) : le transport démarre au plus tôt 1 h à 2 h après l’arrivée (à partir de ${fromMinutes(bounds.arrivalEarliestStart)}).`,
+      };
+    }
+    return {
+      valid: false,
+      reason: `Trop tôt après votre atterrissage : attendez 3 h après ${params.arrivalFlightTime}.`,
+    };
+  }
+  if (bounds.returnLatestCutoff !== null) {
+    if (params.category !== 'transport' && end > bounds.returnLatestCutoff) {
+      return {
+        valid: false,
+        reason: `Trop tard le jour du départ : terminez au moins 4 h avant votre vol (${params.returnFlightTime}).`,
+      };
+    }
+    if (
+      params.category === 'transport' &&
+      (bounds.isAirportTransfer || params.isReturnTransport) &&
+      bounds.isDepartureDay &&
+      start > bounds.returnLatestCutoff
+    ) {
+      return {
+        valid: false,
+        reason: `Départ trop tardif : prévoyez votre transport retour au moins 4 h avant le vol (${params.returnFlightTime}).`,
+      };
+    }
+  }
+  if (bounds.hasExplicitHours && (start < bounds.hoursOpen || end > bounds.hoursClose)) {
+    return {
+      valid: false,
+      reason: `Hors horaires d’ouverture (${params.openingHours}).`,
+    };
+  }
+  const isEveningArrivalTransport =
+    params.category === 'transport' && bounds.isArrivalDay && Boolean(params.arrivalFlightTime);
+  if (!isEveningArrivalTransport && end > 23 * 60) {
+    return {
+      valid: false,
+      reason: 'Horaire trop tardif pour finir avant 23:00.',
+    };
+  }
+  if (isEveningArrivalTransport && start > 23 * 60 + 30) {
+    return {
+      valid: false,
+      reason: 'Horaire trop tardif après 23:30.',
+    };
+  }
+
+  for (const slot of bounds.sameDayActive) {
+    const isDiffCity =
+      Boolean(slot.cityId && params.cityId) &&
+      slot.cityId.toLowerCase() !== params.cityId.toLowerCase();
+    const buffer = isDiffCity ? getInterCityMinutesClient(slot.cityId, params.cityId) : 30;
+    if (!(start >= slot.end + buffer || end + buffer <= slot.start)) {
+      return {
+        valid: false,
+        reason: isDiffCity
+          ? `Trajet trop serré (${buffer} min entre ${slot.cityId} et ${params.cityId}) avec « ${slot.serviceTitle} ».`
+          : `Chevauchement avec « ${slot.serviceTitle} » (${fromMinutes(slot.start)}–${fromMinutes(slot.end)}).`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * B3: Full 30-minute slot matrix marking unavailable slots and why they are blocked.
+ */
+export function getDayTimeSlotMatrix(params: {
+  existingItems: JourneyItemDoc[];
+  date: string;
+  cityId: string;
+  category: ServiceCategory;
+  durationMinutes: number;
+  folderStartDate?: string;
+  folderEndDate?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  openingHours?: string;
+  excludeItemId?: string;
+  isReturnTransport?: boolean;
+  serviceId?: string;
+  serviceTitle?: string;
+}): TimeSlotMatrixEntry[] {
+  if (params.category === 'accommodation') {
+    return [
+      {
+        startTime: '14:00',
+        endTime: '12:00',
+        label: '14:00 → Check-out 12:00',
+        available: true,
+      },
+    ];
+  }
+
+  const bounds = getSlotBoundsAndSameDay(params);
+  const startGridMin = bounds.hasExplicitHours ? Math.min(bounds.hoursOpen, 6 * 60) : 6 * 60;
+  const arrivalTransportMax =
+    params.category === 'transport' && bounds.isArrivalDay && params.arrivalFlightTime
+      ? Math.min(23 * 60, Math.max(21 * 60 + 30, toMinutes(params.arrivalFlightTime) + 180))
+      : 21 * 60 + 30;
+  const endGridMax = arrivalTransportMax;
+  const matrix: TimeSlotMatrixEntry[] = [];
+
+  for (let start = Math.max(6 * 60, startGridMin); start <= endGridMax; start += 30) {
+    const sStr = fromMinutes(start);
+    const eStr = fromMinutes(start + bounds.dur);
+    const check = validateCandidateSlotTime({
+      ...params,
+      startTime: sStr,
+    });
+    const isEveningArrivalTransport =
+      params.category === 'transport' && bounds.isArrivalDay && Boolean(params.arrivalFlightTime);
+    if (!bounds.hasExplicitHours && !isEveningArrivalTransport && start + bounds.dur > 22 * 60 + 30 && check.valid) {
+      matrix.push({
+        startTime: sStr,
+        endTime: eStr,
+        label: `${sStr} → ${eStr} (trop tardif)`,
+        available: false,
+        reason: 'Fin après 22:30.',
+      });
+      continue;
+    }
+    matrix.push({
+      startTime: sStr,
+      endTime: eStr,
+      label: check.valid ? `${sStr} → ${eStr}` : `${sStr} → ${eStr} (indisponible)`,
+      available: check.valid,
+      ...(check.reason ? { reason: check.reason } : {}),
+    });
+  }
+
+  return matrix;
 }
 
 /**
@@ -199,84 +501,156 @@ export function getAvailableTimeSlotsForDay(params: {
   returnFlightTime?: string;
   openingHours?: string;
   excludeItemId?: string;
+  isReturnTransport?: boolean;
+  serviceId?: string;
+  serviceTitle?: string;
 }): AvailableTimeSlotOption[] {
-  const {
-    existingItems,
-    date,
-    cityId,
-    category,
-    durationMinutes,
-    folderStartDate,
-    folderEndDate,
-    arrivalFlightTime,
-    returnFlightTime,
-    openingHours,
-    excludeItemId,
-  } = params;
+  return getDayTimeSlotMatrix(params)
+    .filter((slot) => slot.available)
+    .map(({ startTime, endTime, label }) => ({ startTime, endTime, label }));
+}
 
-  if (category === 'accommodation') {
-    return [{ startTime: '14:00', endTime: '12:00', label: '14:00 → Check-out 12:00' }];
+/**
+ * B4: Checks bidirectional geographic feasibility for adding a candidate service on `date`
+ * (or lodging range `[date, checkOutDate)`) against existing planned items and lodging.
+ */
+export function checkDayGeographicCompatibility(params: {
+  existingItems: JourneyItemDoc[];
+  date: string;
+  checkOutDate?: string;
+  candidateCityId: string;
+  candidateCategory: ServiceCategory;
+  candidateDurationMinutes?: number;
+  folderStartDate?: string;
+  folderEndDate?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  excludeItemId?: string;
+}): { compatible: boolean; roadMinutes: number; conflictingCityId?: string; reason?: string } {
+  const cityId = String(params.candidateCityId || '').trim();
+  if (!cityId || !params.date || params.candidateCategory === 'transport') {
+    return { compatible: true, roadMinutes: 0 };
   }
 
-  const dur = Math.max(30, Math.round(Number(durationMinutes || 90)));
-  const sameDayActive = existingItems
-    .filter(
+  const activeItems = params.existingItems.filter(
+    (it) => !it.isFreeTimeBlock && (!params.excludeItemId || it.id !== params.excludeItemId)
+  );
+
+  if (params.candidateCategory === 'accommodation') {
+    const checkOut =
+      params.checkOutDate && params.checkOutDate > params.date ? params.checkOutDate : '';
+    const coveredActs = activeItems.filter((it) => {
+      if (it.category === 'accommodation' || it.category === 'transport') return false;
+      return checkOut ? it.date >= params.date && it.date < checkOut : it.date === params.date;
+    });
+    for (const act of coveredActs) {
+      if (!act.cityId || act.cityId.toLowerCase() === cityId.toLowerCase()) continue;
+      const roadMins = getInterCityMinutesClient(act.cityId, cityId);
+      const actStart = toMinutes(act.startTime);
+      const actEnd = actStart + Math.max(30, Number(act.durationMinutes || 60));
+      if (roadMins >= 240 || actStart < 6 * 60 + roadMins || actEnd + roadMins > 22 * 60 + 30) {
+        return {
+          compatible: false,
+          roadMinutes: roadMins,
+          conflictingCityId: act.cityId,
+          reason: `Impossible avec votre étape prévue à ${act.cityId} le ${act.date} (~${Math.round((roadMins / 60) * 10) / 10} h de route depuis ${cityId}).`,
+        };
+      }
+    }
+    return { compatible: true, roadMinutes: 0 };
+  }
+
+  const sameDayItems = activeItems.filter((it) => it.date === params.date);
+  if (params.candidateCategory === 'site') {
+    const otherCitySite = sameDayItems.find(
       (it) =>
-        it.date === date &&
-        it.category !== 'accommodation' &&
-        !it.isFreeTimeBlock &&
-        (!excludeItemId || it.id !== excludeItemId)
-    )
-    .map((it) => {
-      const s = toMinutes(it.startTime);
-      const d = Math.max(30, Number(it.durationMinutes || 60));
-      return { start: s, end: s + d, cityId: it.cityId };
+        it.category === 'site' &&
+        it.cityId &&
+        it.cityId.toLowerCase() !== cityId.toLowerCase()
+    );
+    if (otherCitySite) {
+      const roadMins = getInterCityMinutesClient(otherCitySite.cityId, cityId);
+      return {
+        compatible: false,
+        roadMinutes: roadMins,
+        conflictingCityId: otherCitySite.cityId,
+        reason: `Une visite est déjà prévue à ${otherCitySite.cityId} le ${params.date} : une seule ville de visite par jour.`,
+      };
+    }
+  }
+
+  const activeLodging = activeItems.find((it) => {
+    if (it.category !== 'accommodation') return false;
+    if (it.date === params.date) return true;
+    if (it.checkOutDate && it.checkOutDate > it.date) {
+      return params.date >= it.date && params.date < it.checkOutDate;
+    }
+    return false;
+  });
+
+  if (
+    activeLodging &&
+    activeLodging.cityId &&
+    activeLodging.cityId.toLowerCase() !== cityId.toLowerCase()
+  ) {
+    const roadMins = getInterCityMinutesClient(activeLodging.cityId, cityId);
+    const dur = Math.max(30, Number(params.candidateDurationMinutes || 90));
+    const availableSlots = getAvailableTimeSlotsForDay({
+      existingItems: activeItems,
+      date: params.date,
+      cityId,
+      category: params.candidateCategory,
+      durationMinutes: dur,
+      folderStartDate: params.folderStartDate,
+      folderEndDate: params.folderEndDate,
+      arrivalFlightTime: params.arrivalFlightTime,
+      returnFlightTime: params.returnFlightTime,
+      excludeItemId: params.excludeItemId,
     });
-
-  let openMin = 6 * 60; // 06:00
-  let closeMin = 22 * 60; // 22:00
-  const cleanHours = String(openingHours || '').trim();
-  if (/^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(cleanHours)) {
-    const [rawS, rawE] = cleanHours.split('-').map((s) => s.trim());
-    openMin = Math.max(openMin, toMinutes(rawS));
-    closeMin = Math.min(23 * 60, toMinutes(rawE));
-  }
-
-  const isAirportTransfer = category === 'transport' && (date === folderStartDate || date === folderEndDate);
-
-  if (folderStartDate && date === folderStartDate && arrivalFlightTime && !isAirportTransfer) {
-    openMin = Math.max(openMin, toMinutes(arrivalFlightTime) + 180);
-  }
-  if (folderEndDate && date === folderEndDate && returnFlightTime) {
-    const latestStart = toMinutes(returnFlightTime) - 240 - (category === 'transport' ? 0 : dur);
-    closeMin = Math.min(closeMin, latestStart + dur);
-  }
-
-  const out: AvailableTimeSlotOption[] = [];
-  for (let start = openMin; start <= closeMin; start += 30) {
-    const end = start + dur;
-    if (end > 23 * 60) continue;
-    if (/^\d{2}:\d{2}\s*-\s*\d{2}:\d{2}$/.test(cleanHours) && start > closeMin) continue;
-
-    const fitsExisting = sameDayActive.every((slot) => {
-      const buffer =
-        slot.cityId && cityId && slot.cityId.toLowerCase() !== cityId.toLowerCase()
-          ? getInterCityMinutesClient(slot.cityId, cityId)
-          : 30;
-      return start >= slot.end + buffer || end + buffer <= slot.start;
+    const hasRoundTripSlot = availableSlots.some((s) => {
+      const st = toMinutes(s.startTime);
+      const en = toMinutes(s.endTime);
+      return st >= 6 * 60 + roadMins && en + roadMins <= 22 * 60 + 30;
     });
-    if (!fitsExisting) continue;
-
-    const sStr = fromMinutes(start);
-    const eStr = fromMinutes(end);
-    out.push({
-      startTime: sStr,
-      endTime: eStr,
-      label: `${sStr} → ${eStr}`,
-    });
+    if (roadMins >= 240 || !hasRoundTripSlot) {
+      return {
+        compatible: false,
+        roadMinutes: roadMins,
+        conflictingCityId: activeLodging.cityId,
+        reason: `Vous dormez à ${activeLodging.cityId} le ${params.date} (~${Math.round((roadMins / 60) * 10) / 10} h de route vers ${cityId}). Choisissez une activité plus proche ou changez d’hébergement.`,
+      };
+    }
   }
 
-  return out;
+  for (const dayAct of sameDayItems) {
+    if (dayAct.category === 'accommodation' || dayAct.category === 'transport') continue;
+    if (!dayAct.cityId || dayAct.cityId.toLowerCase() === cityId.toLowerCase()) continue;
+    const roadMins = getInterCityMinutesClient(dayAct.cityId, cityId);
+    if (roadMins >= 240) {
+      const avail = getAvailableTimeSlotsForDay({
+        existingItems: activeItems,
+        date: params.date,
+        cityId,
+        category: params.candidateCategory,
+        durationMinutes: Math.max(30, Number(params.candidateDurationMinutes || 90)),
+        folderStartDate: params.folderStartDate,
+        folderEndDate: params.folderEndDate,
+        arrivalFlightTime: params.arrivalFlightTime,
+        returnFlightTime: params.returnFlightTime,
+        excludeItemId: params.excludeItemId,
+      });
+      if (avail.length === 0) {
+        return {
+          compatible: false,
+          roadMinutes: roadMins,
+          conflictingCityId: dayAct.cityId,
+          reason: `Aucun créneau disponible le ${params.date} avec ~${Math.round((roadMins / 60) * 10) / 10} h de route depuis ${dayAct.cityId}.`,
+        };
+      }
+    }
+  }
+
+  return { compatible: true, roadMinutes: 0 };
 }
 
 /**

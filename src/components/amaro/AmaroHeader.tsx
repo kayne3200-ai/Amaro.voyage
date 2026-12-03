@@ -126,10 +126,12 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
       <header className="no-print sticky top-0 z-40 bg-[#0B192C] text-white border-b border-slate-800 max-w-full overflow-x-clip">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 lg:py-0 lg:min-h-[60px] flex items-center justify-between gap-3">
           {/* Brand identity (no duplicate "Accueil" button here — bottom/main nav owns "Accueil") */}
-          <div className="min-h-[40px] flex items-center gap-2.5 min-w-0 shrink">
-            <span className="w-9 h-9 rounded-md bg-amber-600 text-white font-bold text-sm flex items-center justify-center tracking-tight shrink-0">
-              AV
-            </span>
+          <div className="min-h-[44px] flex items-center gap-2.5 min-w-0 shrink">
+            <img
+              src="/amaro-emblem.png"
+              alt="Logo AMARO.VOYAGE"
+              className="h-9 sm:h-10 w-auto object-contain shrink-0 select-none"
+            />
             <div className="leading-tight min-w-0">
               <span className="block font-bold text-sm sm:text-base tracking-wide text-white truncate">
                 AMARO.VOYAGE

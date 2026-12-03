@@ -235,6 +235,8 @@
         "startDate": { "type": "string", "maxLength": 20 },
         "endDate": { "type": "string", "maxLength": 20 },
         "travelersCount": { "type": "integer" },
+        "adultsCount": { "type": "integer" },
+        "childrenCount": { "type": "integer" },
         "totalBudget": { "type": "number" },
         "dailyBudget": { "type": "number" },
         "currency": { "type": "string", "enum": ["XOF", "EUR", "USD"] },
@@ -270,6 +272,9 @@
           "enum": ["not_required", "pending", "in_verification", "validated", "rejected", "refund_pending", "refunded"]
         },
         "dossierFeeAmountXof": { "type": "number" },
+        "dossierPaidAmountXof": { "type": "number" },
+        "feePaymentMethod": { "type": "string", "maxLength": 40 },
+        "dossierProofImageDataUrl": { "type": "string", "maxLength": 460000 },
         "dossierTxRef": { "type": "string", "maxLength": 80 },
         "dossierPayerName": { "type": "string", "maxLength": 140 },
         "dossierPayerPhone": { "type": "string", "maxLength": 40 },
@@ -299,6 +304,9 @@
         "dossierFeeReminderSentAt": { "type": "string", "maxLength": 40 },
         "preArrivalReminderSentAt": { "type": "string", "maxLength": 40 },
         "postDepartureReviewSentAt": { "type": "string", "maxLength": 40 },
+        "recapConfirmedAt": { "type": "string", "maxLength": 40 },
+        "recapConfirmedBy": { "type": "string", "maxLength": 128 },
+        "enforceRecapGate": { "type": "boolean" },
         "createdAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -526,10 +534,20 @@
         "acceptedUnitsTotal": { "type": "integer" },
         "clientTxRef": { "type": "string", "maxLength": 120 },
         "paymentMethodDeclared": { "type": "string", "maxLength": 80 },
+        "clientPayerPhone": { "type": "string", "maxLength": 40 },
+        "clientPaidAmountXof": { "type": "number" },
+        "clientProofImageDataUrl": { "type": "string", "maxLength": 460000 },
         "onlinePaymentProvider": { "type": "string", "maxLength": 40 },
         "onlineCheckoutId": { "type": "string", "maxLength": 160 },
         "onlinePaymentRef": { "type": "string", "maxLength": 160 },
         "paymentVerifiedAtIso": { "type": "string", "maxLength": 40 },
+        "payNowAmount": { "type": "number" },
+        "payOnSiteAmount": { "type": "number" },
+        "cancellationRule": { "type": "string", "maxLength": 500 },
+        "restaurantBookingType": { "type": "string", "enum": ["table_simple", "menu_fixe"] },
+        "restaurantCautionXof": { "type": "number" },
+        "noShow": { "type": "boolean" },
+        "refundStatus": { "type": "string", "enum": ["none", "automatic_refund_initiated", "refunded"] },
         "availabilityStatus": { "type": "string", "enum": ["confirmed", "a_confirmer"] },
         "isUrgent": { "type": "boolean" },
         "urgentReason": { "type": "string", "maxLength": 240 },
@@ -736,6 +754,11 @@
         "dossierVerificationHours": { "type": "number" },
         "dossierFeeDeadlineHours": { "type": "number" },
         "minAdvanceHours": { "type": "number" },
+        "minBookingAdvanceDays": { "type": "integer" },
+        "maxStayNights": { "type": "integer" },
+        "maxTravelersPerFolder": { "type": "integer" },
+        "ciBudgetMinPerTravelerDayXof": { "type": "number" },
+        "ciBudgetMaxPerTravelerDayXof": { "type": "number" },
         "providerResponseHours": { "type": "number" },
         "balancePaymentHours": { "type": "number" },
         "maxPendingPaymentFolders": { "type": "integer" },
@@ -1141,7 +1164,7 @@
     },
     "TravelerReview": {
       "title": "TravelerReview",
-      "description": "Verified post-stay traveler review moderated by Admin",
+      "description": "Verified post-stay traveler review moderated by Admin with optional provider reply",
       "type": "object",
       "properties": {
         "reservationId": { "type": "string", "maxLength": 128 },
@@ -1153,6 +1176,12 @@
         "rating": { "type": "integer" },
         "comment": { "type": "string", "maxLength": 2000 },
         "moderationStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "verifiedStay": { "type": "boolean" },
+        "providerOwnerId": { "type": "string", "maxLength": 128 },
+        "providerReply": { "type": "string", "maxLength": 1500 },
+        "providerReplyAtIso": { "type": "string", "maxLength": 40 },
+        "providerReplyAuthorName": { "type": "string", "maxLength": 120 },
+        "isDemoData": { "type": "boolean" },
         "createdAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -1371,6 +1400,121 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "reference", "kind", "provider", "clientId", "folderId", "amount", "currency", "status", "checkoutId", "checkoutUrl", "createdAtIso"]
+    },
+    "DiscoveryPost": {
+      "title": "DiscoveryPost",
+      "description": "Official AMARO.VOYAGE Côte d'Ivoire editorial publication backed by a verified catalogue service",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "signature": { "type": "string", "enum": ["AMARO.VOYAGE"] },
+        "countryCode": { "type": "string", "enum": ["CI"] },
+        "cityId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["accommodation", "transport", "restaurant", "site", "translation", "shopping", "wellness"] },
+        "rubric": { "type": "string", "enum": ["une_ville_3_idees", "le_saviez_vous", "astuce_pratique", "parc_et_nature", "a_table"] },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 600 },
+        "photoSource": { "type": "string", "maxLength": 500 },
+        "photoVerified": { "type": "boolean" },
+        "linkedServiceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkedServiceTitle": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "published", "hidden"] },
+        "scheduledForIso": { "type": "string", "maxLength": 40 },
+        "publishedAtIso": { "type": "string", "maxLength": 40 },
+        "viewsCount": { "type": "integer", "minimum": 0 },
+        "serviceClicksCount": { "type": "integer", "minimum": 0 },
+        "likesCount": { "type": "integer", "minimum": 0 },
+        "heartsCount": { "type": "integer", "minimum": 0 },
+        "commentsCount": { "type": "integer", "minimum": 0 },
+        "sharesCount": { "type": "integer", "minimum": 0 },
+        "reportsCount": { "type": "integer", "minimum": 0 },
+        "lastCommentId": { "type": "string", "maxLength": 128 },
+        "isDemoData": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorId", "signature", "countryCode", "cityId", "category", "rubric",
+        "title", "body", "photoUrl", "photoSource", "photoVerified",
+        "linkedServiceId", "linkedServiceTitle", "status",
+        "viewsCount", "serviceClicksCount", "likesCount", "heartsCount",
+        "commentsCount", "sharesCount", "reportsCount", "isDemoData",
+        "createdAtIso", "updatedAtIso"
+      ]
+    },
+    "DiscoveryReaction": {
+      "title": "DiscoveryReaction",
+      "description": "Single per-user real reaction (like or heart) under an official discovery post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["like", "heart"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "type", "createdAt", "updatedAt"]
+    },
+    "DiscoveryComment": {
+      "title": "DiscoveryComment",
+      "description": "Moderated user comment on an official discovery post using account display name",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "moderationStatus": { "type": "string", "enum": ["approved", "hidden", "rejected"] },
+        "reportsCount": { "type": "integer", "minimum": 0 },
+        "isDemoData": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "text", "moderationStatus", "reportsCount", "isDemoData", "createdAtIso"]
+    },
+    "DiscoveryShare": {
+      "title": "DiscoveryShare",
+      "description": "Per-user share record on an official discovery post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "createdAt"]
+    },
+    "DiscoveryReport": {
+      "title": "DiscoveryReport",
+      "description": "Moderation report against a discovery post or comment",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["post", "comment"] },
+        "commentId": { "type": "string", "maxLength": 128 },
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "targetType", "reporterId", "reporterName", "reason", "status", "createdAtIso"]
+    },
+    "DiscoveryEvent": {
+      "title": "DiscoveryEvent",
+      "description": "Real view or service-link click counter event for official discovery posts",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "enum": ["view", "service_click"] },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "eventType", "createdAtIso"]
     }
   },
   "firestore": {
@@ -1525,6 +1669,30 @@
     "/payment_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/PaymentSession" },
       "description": "Server-only checkout and webhook verification sessions readable by owning client or admin"
+    },
+    "/discovery_posts/{postId}": {
+      "schema": { "$ref": "#/entities/DiscoveryPost" },
+      "description": "Official AMARO.VOYAGE Côte d'Ivoire editorial discoveries with strict Admin-only demo isolation"
+    },
+    "/discovery_posts/{postId}/reactions/{userId}": {
+      "schema": { "$ref": "#/entities/DiscoveryReaction" },
+      "description": "Single per-user real reaction (like or heart) under an official discovery post"
+    },
+    "/discovery_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/DiscoveryComment" },
+      "description": "Moderated user comments under an official discovery post"
+    },
+    "/discovery_posts/{postId}/shares/{userId}": {
+      "schema": { "$ref": "#/entities/DiscoveryShare" },
+      "description": "Per-user share confirmation under an official discovery post"
+    },
+    "/discovery_posts/{postId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/DiscoveryReport" },
+      "description": "Moderation report flags under an official discovery post"
+    },
+    "/discovery_events/{eventId}": {
+      "schema": { "$ref": "#/entities/DiscoveryEvent" },
+      "description": "Real view and service-click tracking events for official discovery posts"
     }
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   MapPin,
@@ -33,9 +33,12 @@ import type {
   TravelerReviewDoc,
 } from '../../types/amaro';
 import {
+  checkDayGeographicCompatibility,
+  checkTransportCoverageConflict,
   computeSmartSlotTime,
-  getAvailableTimeSlotsForDay,
+  getDayTimeSlotMatrix,
   inferTransportScope,
+  validateCandidateSlotTime,
 } from '../../lib/scheduleSlotHelper';
 import { EDITORIAL_IMAGES, resolveItemEditorialImage } from '../../data/editorialMedia';
 import { ACTIVATION_LEVEL_LABELS } from '../../data/pilotConventioningData';
@@ -47,17 +50,23 @@ import {
   isSacredOrCeremonialItem,
 } from '../../data/amaroGovernanceDefaults';
 import {
-  calculateCircuitAFee,
   computeCategoryPaymentSchedule,
   CIRCUIT_A_HONEST_AVAILABILITY_TEXT,
   CLIENT_TAXES_AND_FEES_LABEL,
   GENERIC_FALLBACK_ROOM_LABEL,
   OFFER_PRICE_STATE_LABELS,
-  PROVIDER_COMMISSION_LABEL,
   resolveHonestOfferAvailability,
   resolveServiceOffers,
   validateAndPriceOfferSelection,
 } from '../../lib/offerEngine';
+import {
+  addDaysIso,
+  getTodayIso,
+  sanitizePlainText,
+  toSafeExternalUrl,
+  validateDateWithinStayOrFuture,
+  validateStayDates,
+} from '../../lib/formValidation';
 
 const STANDING_LABELS: Record<StandingLevel, string> = {
   luxe: '5★ Luxe & Prestige International',
@@ -84,6 +93,8 @@ export interface ServiceBookingPrefill {
   participants?: number;
   pickupLocation?: string;
   dropoffLocation?: string;
+  shoppingDeliveryMode?: 'livraison_hotel' | 'retrait_boutique' | 'remise_guide';
+  shoppingAddress?: string;
   quantitiesByOfferId?: Record<string, number>;
   restaurantBookingType?: 'table_simple' | 'menu_fixe';
   fixedMenuPrice?: number;
@@ -102,9 +113,15 @@ interface ServiceDetailModalProps {
   approvedReviews?: TravelerReviewDoc[];
   plannedItems?: JourneyItemDoc[];
   targetDate?: string;
+  folderStartDate?: string;
+  folderEndDate?: string;
+  arrivalFlightTime?: string;
+  returnFlightTime?: string;
+  isFolderReadOnly?: boolean;
+  onOpenJourneyTab?: () => void;
   onClose: () => void;
-  onAddToJourney: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void;
-  onRequestBooking: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void;
+  onAddToJourney: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void | Promise<boolean | void>;
+  onRequestBooking: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void | Promise<boolean | void>;
   isAdmin?: boolean;
   onAdminEdit?: (item: CatalogueItem) => void;
   onAdminToggleStatus?: (item: CatalogueItem) => void;
@@ -112,12 +129,6 @@ interface ServiceDetailModalProps {
   onAdminEditPrice?: (item: CatalogueItem) => void;
   onAdminEditPhoto?: (item: CatalogueItem) => void;
   onAdminDelete?: (item: CatalogueItem) => void;
-}
-
-function addDaysIso(isoDate: string, days: number): string {
-  const ms = Date.parse(`${isoDate}T00:00:00Z`);
-  if (!Number.isFinite(ms)) return isoDate;
-  return new Date(ms + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 export function ServiceDetailModal({
@@ -132,6 +143,12 @@ export function ServiceDetailModal({
   approvedReviews = [],
   plannedItems = [],
   targetDate,
+  folderStartDate,
+  folderEndDate,
+  arrivalFlightTime,
+  returnFlightTime,
+  isFolderReadOnly = false,
+  onOpenJourneyTab,
   onClose,
   onAddToJourney,
   onRequestBooking,
@@ -143,9 +160,10 @@ export function ServiceDetailModal({
   onAdminEditPhoto,
   onAdminDelete,
 }: ServiceDetailModalProps) {
+  const modalContainerRef = useRef<HTMLDivElement | null>(null);
   const defaultDate = useMemo(
-    () => targetDate || addDaysIso(new Date().toISOString().slice(0, 10), 7),
-    [targetDate]
+    () => targetDate || folderStartDate || addDaysIso(new Date().toISOString().slice(0, 10), 7),
+    [targetDate, folderStartDate]
   );
   const [prefillDate, setPrefillDate] = useState<string>(defaultDate);
   const [prefillCheckOutDate, setPrefillCheckOutDate] = useState<string>(() =>
@@ -157,6 +175,10 @@ export function ServiceDetailModal({
   const [participants, setParticipants] = useState<number>(2);
   const [pickupLocation, setPickupLocation] = useState<string>('');
   const [dropoffLocation, setDropoffLocation] = useState<string>('');
+  const [shoppingDeliveryMode, setShoppingDeliveryMode] = useState<
+    'livraison_hotel' | 'retrait_boutique' | 'remise_guide'
+  >('retrait_boutique');
+  const [shoppingAddress, setShoppingAddress] = useState<string>('');
   const [quantitiesByOfferId, setQuantitiesByOfferId] = useState<Record<string, number>>({});
 
   // Client filters inside « Offres de ce prestataire » (B1)
@@ -173,20 +195,139 @@ export function ServiceDetailModal({
     [item, providerOffers]
   );
 
-  const availableSlots = useMemo(() => {
+  const slotMatrix = useMemo(() => {
     if (!item || item.category === 'accommodation') return [];
-    return getAvailableTimeSlotsForDay({
+    return getDayTimeSlotMatrix({
       existingItems: plannedItems,
       date: prefillDate,
       cityId: item.cityId,
       category: item.category,
       durationMinutes: item.durationMinutes,
+      folderStartDate,
+      folderEndDate,
+      arrivalFlightTime,
+      returnFlightTime,
       openingHours: item.openingHours,
+      serviceId: item.id,
+      serviceTitle: item.title,
     });
-  }, [item, plannedItems, prefillDate]);
+  }, [
+    item,
+    plannedItems,
+    prefillDate,
+    folderStartDate,
+    folderEndDate,
+    arrivalFlightTime,
+    returnFlightTime,
+  ]);
+
+  const availableSlots = useMemo(
+    () => slotMatrix.filter((s) => s.available),
+    [slotMatrix]
+  );
+
+  const timeValidation = useMemo(() => {
+    if (!item || item.category === 'accommodation') {
+      return { valid: true as const };
+    }
+    return validateCandidateSlotTime({
+      existingItems: plannedItems,
+      date: prefillDate,
+      startTime: prefillTime,
+      cityId: item.cityId,
+      category: item.category,
+      durationMinutes: item.durationMinutes,
+      folderStartDate,
+      folderEndDate,
+      arrivalFlightTime,
+      returnFlightTime,
+      openingHours: item.openingHours,
+      serviceId: item.id,
+      serviceTitle: item.title,
+    });
+  }, [
+    item,
+    plannedItems,
+    prefillDate,
+    prefillTime,
+    folderStartDate,
+    folderEndDate,
+    arrivalFlightTime,
+    returnFlightTime,
+  ]);
+
+  const transportConflict = useMemo(() => {
+    if (!item || item.category !== 'transport') return null;
+    return checkTransportCoverageConflict(plannedItems, {
+      date: prefillDate,
+      checkOutDate: transportScope === 'multi_day' ? prefillCheckOutDate : undefined,
+      transportScope,
+      serviceId: item.id,
+      serviceTitle: item.title,
+      startTime: prefillTime,
+    });
+  }, [item, plannedItems, prefillDate, prefillCheckOutDate, transportScope, prefillTime]);
+
+  const geoCompat = useMemo(() => {
+    if (!item) return { compatible: true, roadMinutes: 0 };
+    return checkDayGeographicCompatibility({
+      existingItems: plannedItems,
+      date: prefillDate,
+      checkOutDate: item.category === 'accommodation' ? prefillCheckOutDate : undefined,
+      candidateCityId: item.cityId,
+      candidateCategory: item.category,
+      candidateDurationMinutes: item.durationMinutes,
+      folderStartDate,
+      folderEndDate,
+      arrivalFlightTime,
+      returnFlightTime,
+    });
+  }, [
+    item,
+    plannedItems,
+    prefillDate,
+    prefillCheckOutDate,
+    folderStartDate,
+    folderEndDate,
+    arrivalFlightTime,
+    returnFlightTime,
+  ]);
+
+  const sealedItemConflict = useMemo(() => {
+    if (!item) return null;
+    if (item.category === 'accommodation') {
+      const existingStay = plannedItems.find(
+        (it) =>
+          it.category === 'accommodation' &&
+          prefillDate < (it.checkOutDate || addDaysIso(it.date, 1)) &&
+          prefillCheckOutDate > it.date
+      );
+      if (existingStay) {
+        return `Un hébergement (« ${existingStay.serviceTitle} ») est déjà choisi pour cette nuit. Modifiez-le depuis votre dossier tant qu’il n’est pas payé.`;
+      }
+    }
+    const isAirport =
+      item.category === 'transport' &&
+      /a[eé]roport|transfert/i.test(`${item.id} ${item.title}`);
+    if (isAirport) {
+      const existingAirport = plannedItems.find(
+        (it) =>
+          it.category === 'transport' &&
+          it.date === prefillDate &&
+          /a[eé]roport|transfert/i.test(`${it.serviceId} ${it.serviceTitle}`)
+      );
+      if (existingAirport) {
+        return `Un transfert aéroport (« ${existingAirport.serviceTitle} ») est déjà choisi pour le ${prefillDate}. Modifiez-le depuis votre dossier.`;
+      }
+    }
+    return null;
+  }, [item, plannedItems, prefillDate, prefillCheckOutDate]);
 
   useEffect(() => {
     if (!item) return;
+    if (modalContainerRef.current) {
+      modalContainerRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
     setDetailImgError(false);
     setMinCapacityFilter('');
     setMaxPriceXofFilter('');
@@ -195,6 +336,8 @@ export function ServiceDetailModal({
     setRestaurantBookingType('table_simple');
     setFixedMenuPrice(15000);
     setUseCustomPrefillTime(false);
+    setShoppingDeliveryMode('retrait_boutique');
+    setShoppingAddress('');
     setTransportScope(
       item.category === 'transport'
         ? inferTransportScope({ serviceId: item.id, serviceTitle: item.title })
@@ -204,15 +347,41 @@ export function ServiceDetailModal({
     const initialDate = targetDate || defaultDate;
     setPrefillDate(initialDate);
     setPrefillCheckOutDate(addDaysIso(initialDate, 1));
+    const initialMatrix = getDayTimeSlotMatrix({
+      existingItems: plannedItems,
+      date: initialDate,
+      cityId: item.cityId,
+      category: item.category,
+      durationMinutes: item.durationMinutes,
+      folderStartDate,
+      folderEndDate,
+      arrivalFlightTime,
+      returnFlightTime,
+      openingHours: item.openingHours,
+      serviceId: item.id,
+      serviceTitle: item.title,
+    });
+    const firstValidSlot = initialMatrix.find((s) => s.available);
     setPrefillTime(
-      computeSmartSlotTime(plannedItems, initialDate, item.category, item.durationMinutes, item.cityId)
+      firstValidSlot?.startTime ||
+        computeSmartSlotTime(plannedItems, initialDate, item.category, item.durationMinutes, item.cityId)
     );
     if (resolvedOffers.length > 0) {
       setQuantitiesByOfferId({ [resolvedOffers[0].id]: 1 });
     } else {
       setQuantitiesByOfferId({});
     }
-  }, [item, resolvedOffers, targetDate, defaultDate, plannedItems]);
+  }, [
+    item,
+    resolvedOffers,
+    targetDate,
+    defaultDate,
+    plannedItems,
+    folderStartDate,
+    folderEndDate,
+    arrivalFlightTime,
+    returnFlightTime,
+  ]);
 
   if (!item) return null;
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
@@ -325,26 +494,118 @@ export function ServiceDetailModal({
     return `${rawStr} · ${off.priceUnit}`;
   };
 
-  const buildPrefillPayload = (): ServiceBookingPrefill => ({
-    date: prefillDate,
-    time: prefillTime,
-    checkOutDate:
+  const shoppingDeliveryError =
+    item.category === 'shopping' &&
+    shoppingDeliveryMode === 'livraison_hotel'
+      ? (() => {
+          const check = sanitizePlainText(shoppingAddress, {
+            fieldLabel: 'Adresse de livraison',
+            required: true,
+            minLength: 3,
+            maxLength: 180,
+          });
+          return check.valid ? null : check.error || 'Adresse de livraison invalide.';
+        })()
+      : null;
+
+  const dateValidationError = useMemo(() => {
+    const isRange =
       item.category === 'accommodation' ||
-      (item.category === 'transport' && transportScope === 'multi_day')
-        ? prefillCheckOutDate
-        : undefined,
-    transportScope: item.category === 'transport' ? transportScope : undefined,
-    participants,
-    pickupLocation: item.category === 'transport' ? pickupLocation.trim() : undefined,
-    dropoffLocation: item.category === 'transport' ? dropoffLocation.trim() : undefined,
-    quantitiesByOfferId: { ...quantitiesByOfferId },
-    restaurantBookingType: item.category === 'restaurant' ? restaurantBookingType : undefined,
-    fixedMenuPrice: item.category === 'restaurant' && restaurantBookingType === 'menu_fixe' ? fixedMenuPrice : undefined,
-  });
+      (item.category === 'transport' && transportScope === 'multi_day');
+    if (isRange) {
+      const check = validateStayDates({
+        arrivalDate: prefillDate,
+        departureDate: prefillCheckOutDate,
+        minAdvanceDays: 0,
+        maxStayNights: 60,
+      });
+      if (!check.valid) {
+        return check.errors.arrivalDate || check.errors.departureDate || 'Dates de séjour incohérentes.';
+      }
+      return null;
+    }
+    const single = validateDateWithinStayOrFuture({
+      date: prefillDate,
+      stayStartDate: folderStartDate,
+      stayEndDate: folderEndDate,
+    });
+    return single.valid ? null : single.error || 'Date invalide.';
+  }, [item.category, transportScope, prefillDate, prefillCheckOutDate, folderStartDate, folderEndDate]);
+
+  const pickupLocationError = useMemo(() => {
+    if (item.category !== 'transport' || !pickupLocation.trim()) return null;
+    const c = sanitizePlainText(pickupLocation, {
+      fieldLabel: 'Lieu de prise en charge',
+      maxLength: 120,
+    });
+    return c.valid ? null : c.error || null;
+  }, [item.category, pickupLocation]);
+
+  const dropoffLocationError = useMemo(() => {
+    if (item.category !== 'transport' || !dropoffLocation.trim()) return null;
+    const c = sanitizePlainText(dropoffLocation, {
+      fieldLabel: 'Lieu de destination',
+      maxLength: 120,
+    });
+    return c.valid ? null : c.error || null;
+  }, [item.category, dropoffLocation]);
+
+  const canSubmitSelection =
+    !isFolderReadOnly &&
+    !sealedItemConflict &&
+    !transportConflict &&
+    geoCompat.compatible &&
+    timeValidation.valid &&
+    !dateValidationError &&
+    !pickupLocationError &&
+    !dropoffLocationError &&
+    !shoppingDeliveryError &&
+    selectionValidation.valid;
+
+  const buildPrefillPayload = (): ServiceBookingPrefill => {
+    const resolvedShoppingDropoff =
+      item.category === 'shopping'
+        ? shoppingDeliveryMode === 'livraison_hotel'
+          ? `Livraison hébergement : ${shoppingAddress.trim()}`
+          : shoppingDeliveryMode === 'remise_guide'
+          ? 'Remise via le chauffeur ou guide AMARO'
+          : 'Retrait sur place en boutique'
+        : undefined;
+    return {
+      date: prefillDate,
+      time: prefillTime,
+      checkOutDate:
+        item.category === 'accommodation' ||
+        (item.category === 'transport' && transportScope === 'multi_day')
+          ? prefillCheckOutDate
+          : undefined,
+      transportScope: item.category === 'transport' ? transportScope : undefined,
+      participants,
+      pickupLocation: item.category === 'transport' ? pickupLocation.trim() : undefined,
+      dropoffLocation:
+        item.category === 'transport'
+          ? dropoffLocation.trim()
+          : resolvedShoppingDropoff,
+      shoppingDeliveryMode: item.category === 'shopping' ? shoppingDeliveryMode : undefined,
+      shoppingAddress:
+        item.category === 'shopping' && shoppingDeliveryMode === 'livraison_hotel'
+          ? shoppingAddress.trim()
+          : undefined,
+      quantitiesByOfferId: { ...quantitiesByOfferId },
+      restaurantBookingType: item.category === 'restaurant' ? restaurantBookingType : undefined,
+      fixedMenuPrice:
+        item.category === 'restaurant' && restaurantBookingType === 'menu_fixe'
+          ? fixedMenuPrice
+          : undefined,
+    };
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="w-full sm:max-w-3xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl">
+      <div
+        ref={modalContainerRef}
+        className="w-full sm:max-w-3xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl"
+      >
         {/* Top Photo Banner */}
         <div className="relative h-56 sm:h-64 bg-slate-900 overflow-hidden">
           {photoSrc && !detailImgError ? (
@@ -532,7 +793,11 @@ export function ServiceDetailModal({
                 {t.origins[item.dataOrigin]}
               </div>
               <div>
-                Capacité réf. : max {item.capacity} pers. · Durée réf. : {item.durationMinutes} min
+                {item.category === 'transport'
+                  ? `Capacité indicative : ${item.capacity} places (nombre de véhicules libre)`
+                  : item.category === 'accommodation'
+                  ? `1 chambre acceptée jusqu’à 5 pers. · Durée réf. : ${item.durationMinutes} min`
+                  : `Capacité réf. : max ${item.capacity} pers. · Durée réf. : ${item.durationMinutes} min`}
               </div>
             </div>
           </div>
@@ -693,14 +958,22 @@ export function ServiceDetailModal({
                 {filteredOffers.map((off) => {
                   const qty = quantitiesByOfferId[off.id] || 0;
                   const metaParts: string[] = [];
-                  if (typeof off.maxGuests === 'number') {
-                    metaParts.push(`Max ${off.maxGuests} pers.`);
+                  if (item.category !== 'transport' && typeof off.maxGuests === 'number') {
+                    metaParts.push(
+                      item.category === 'accommodation'
+                        ? '1 chambre acceptée de 1 à 5 pers. (min. 2 dès 6 pers.)'
+                        : `Max ${off.maxGuests} pers.`
+                    );
                   }
                   if (off.bedsDescription) {
                     metaParts.push(off.bedsDescription);
                   }
                   if (typeof off.seats === 'number') {
-                    metaParts.push(`${off.seats} places`);
+                    metaParts.push(
+                      item.category === 'transport'
+                        ? `${off.seats} places indicatives (nombre de voitures libre)`
+                        : `${off.seats} places`
+                    );
                   }
                   if (off.transmission && off.transmission !== 'non précisé') {
                     metaParts.push(
@@ -800,20 +1073,24 @@ export function ServiceDetailModal({
                           <span>
                             Source : {off.sourceName} ({off.consultedAt})
                           </span>
-                          {off.sourceUrl && off.sourceUrl.startsWith('http') && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <a
-                                href={off.sourceUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400 hover:underline"
-                              >
-                                <span>Voir la source</span>
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            </>
-                          )}
+                          {(() => {
+                            const safeOffSrc = toSafeExternalUrl(off.sourceUrl);
+                            if (!safeOffSrc) return null;
+                            return (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <a
+                                  href={safeOffSrc}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400 hover:underline"
+                                >
+                                  <span>Voir la source</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -863,6 +1140,7 @@ export function ServiceDetailModal({
                   </label>
                   <input
                     type="date"
+                    min={folderStartDate || getTodayIso()}
                     value={prefillDate}
                     onChange={(e) => {
                       const next = e.target.value;
@@ -872,17 +1150,38 @@ export function ServiceDetailModal({
                           setPrefillCheckOutDate(addDaysIso(next, 1));
                         }
                       } else {
+                        const nextMatrix = getDayTimeSlotMatrix({
+                          existingItems: plannedItems,
+                          date: next,
+                          cityId: item.cityId,
+                          category: item.category,
+                          durationMinutes: item.durationMinutes,
+                          folderStartDate,
+                          folderEndDate,
+                          arrivalFlightTime,
+                          returnFlightTime,
+                          openingHours: item.openingHours,
+                          serviceId: item.id,
+                          serviceTitle: item.title,
+                        });
+                        const nextFirstValid = nextMatrix.find((s) => s.available);
                         setPrefillTime(
-                          computeSmartSlotTime(
-                            plannedItems,
-                            next,
-                            item.category,
-                            item.durationMinutes
-                          )
+                          nextFirstValid?.startTime ||
+                            computeSmartSlotTime(
+                              plannedItems,
+                              next,
+                              item.category,
+                              item.durationMinutes,
+                              item.cityId
+                            )
                         );
                       }
                     }}
-                    className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    className={`w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border rounded-lg ${
+                      dateValidationError
+                        ? 'border-rose-500 dark:border-rose-500'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
                   />
                 </div>
 
@@ -905,7 +1204,7 @@ export function ServiceDetailModal({
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                       Créneau horaire
                     </label>
-                    {!useCustomPrefillTime && availableSlots.length > 0 ? (
+                    {!useCustomPrefillTime && slotMatrix.length > 0 ? (
                       <select
                         value={
                           availableSlots.some((s) => s.startTime === prefillTime)
@@ -921,20 +1220,40 @@ export function ServiceDetailModal({
                         }}
                         className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                       >
-                        {availableSlots.map((slot) => (
-                          <option key={slot.startTime} value={slot.startTime}>
-                            {slot.label}
+                        {slotMatrix.map((slot) => (
+                          <option
+                            key={slot.startTime}
+                            value={slot.startTime}
+                            disabled={!slot.available}
+                          >
+                            {slot.available
+                              ? slot.label
+                              : `${slot.startTime} → ${slot.endTime} · Indisponible (${slot.reason || 'conflit'})`}
                           </option>
                         ))}
                         <option value="__custom__">Horaire personnalisé ({prefillTime})</option>
                       </select>
                     ) : (
-                      <input
-                        type="time"
-                        value={prefillTime}
-                        onChange={(e) => setPrefillTime(e.target.value)}
-                        className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                      />
+                      <div className="space-y-1">
+                        <input
+                          type="time"
+                          value={prefillTime}
+                          onChange={(e) => setPrefillTime(e.target.value)}
+                          className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        />
+                        {availableSlots.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUseCustomPrefillTime(false);
+                              setPrefillTime(availableSlots[0].startTime);
+                            }}
+                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 underline"
+                          >
+                            Revenir aux créneaux conseillés ({availableSlots.length})
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -943,15 +1262,28 @@ export function ServiceDetailModal({
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Nombre de voyageurs
                   </label>
-                  <NumericField
-                    min={1}
-                    max={50}
-                    value={participants}
-                    onValueChange={setParticipants}
-                    className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
+                    <NumericField
+                      min={1}
+                      max={50}
+                      value={participants}
+                      onValueChange={setParticipants}
+                      className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    {item.category === 'accommodation' && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        1 à 5 pers. : 1 chambre acceptée. Dès 6 pers. : min. 2 chambres.
+                      </p>
+                    )}
+                    {item.category === 'transport' && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        Nombre de voitures libre selon votre choix.
+                        {prefillDate === folderStartDate && arrivalFlightTime
+                          ? ` Atterrissage à ${arrivalFlightTime} : départ possible 1 h à 2 h après.`
+                          : ''}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
 
               {item.category === 'transport' && (
                 <div className="space-y-3">
@@ -1001,6 +1333,7 @@ export function ServiceDetailModal({
                       </label>
                       <input
                         type="text"
+                        maxLength={120}
                         value={pickupLocation}
                         onChange={(e) => setPickupLocation(e.target.value)}
                         placeholder={
@@ -1008,8 +1341,17 @@ export function ServiceDetailModal({
                             ? 'Ex: Aéroport FHB Abidjan ou hôtel'
                             : 'Ex: Aéroport international ou hôtel'
                         }
-                        className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className={`w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border rounded-lg ${
+                          pickupLocationError
+                            ? 'border-rose-500 dark:border-rose-500'
+                            : 'border-slate-300 dark:border-slate-700'
+                        }`}
                       />
+                      {pickupLocationError && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                          {pickupLocationError}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1017,6 +1359,7 @@ export function ServiceDetailModal({
                       </label>
                       <input
                         type="text"
+                        maxLength={120}
                         value={dropoffLocation}
                         onChange={(e) => setDropoffLocation(e.target.value)}
                         placeholder={
@@ -1024,8 +1367,17 @@ export function ServiceDetailModal({
                             ? 'Ex: Grand-Bassam ou Plateau'
                             : 'Ex: Centre-ville ou lieu de séjour'
                         }
-                        className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                        className={`w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border rounded-lg ${
+                          dropoffLocationError
+                            ? 'border-rose-500 dark:border-rose-500'
+                            : 'border-slate-300 dark:border-slate-700'
+                        }`}
                       />
+                      {dropoffLocationError && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">
+                          {dropoffLocationError}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1047,9 +1399,9 @@ export function ServiceDetailModal({
                           : 'bg-transparent border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      <strong className="block">Cas 1 : Table simple (0 FCFA)</strong>
+                      <strong className="block">Cas 1 : Table simple (réservation sur place)</strong>
                       <span className="text-xs block text-slate-500">
-                        Caution de 5 000 FCFA déduite de votre addition sur place.
+                        Réservé pour vous sans paiement en ligne : vous réglez votre addition sur place selon ce que vous consommez.
                       </span>
                     </button>
                     <button
@@ -1061,9 +1413,9 @@ export function ServiceDetailModal({
                           : 'bg-transparent border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      <strong className="block">Cas 2 : Menu fixe</strong>
+                      <strong className="block">Cas 2 : Menu indicatif</strong>
                       <span className="text-xs block text-slate-500">
-                        Paiement du menu à l’avance (+ Frais de service Amaro). Boissons sur place.
+                        Réservé pour vous : le repas et les boissons se règlent directement sur place selon ce que vous consommez.
                       </span>
                     </button>
                   </div>
@@ -1085,6 +1437,75 @@ export function ServiceDetailModal({
                 </div>
               )}
 
+              {/* Shopping C2 Delivery / Pickup Mode */}
+              {item.category === 'shopping' && (
+                <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2.5">
+                  <span className="text-xs font-semibold block text-slate-800 dark:text-slate-200">
+                    Mode de réception de vos achats :
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { id: 'retrait_boutique' as const, label: 'Retrait sur place' },
+                      { id: 'livraison_hotel' as const, label: 'Livraison hébergement' },
+                      { id: 'remise_guide' as const, label: 'Via chauffeur / guide' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setShoppingDeliveryMode(opt.id)}
+                        className={`min-h-[44px] px-2.5 py-1.5 rounded-lg font-semibold border transition-colors ${
+                          shoppingDeliveryMode === opt.id
+                            ? 'bg-teal-700 text-white border-teal-700'
+                            : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {shoppingDeliveryMode === 'livraison_hotel' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Nom de votre hébergement ou adresse de livraison
+                      </label>
+                      <input
+                        type="text"
+                        value={shoppingAddress}
+                        onChange={(e) => setShoppingAddress(e.target.value)}
+                        placeholder="Ex: Hôtel Ivoire, chambre ou réception..."
+                        className="w-full min-h-[44px] px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(isFolderReadOnly ||
+                sealedItemConflict ||
+                transportConflict ||
+                !geoCompat.compatible ||
+                !timeValidation.valid ||
+                dateValidationError ||
+                pickupLocationError ||
+                dropoffLocationError ||
+                shoppingDeliveryError) && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex items-start gap-2 text-xs text-rose-800 dark:text-rose-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {isFolderReadOnly
+                      ? 'Ce dossier est déjà réglé ou terminé : aucune modification n’est possible.'
+                      : dateValidationError ||
+                        sealedItemConflict ||
+                        transportConflict ||
+                        (!geoCompat.compatible && geoCompat.reason) ||
+                        (!timeValidation.valid && timeValidation.reason) ||
+                        pickupLocationError ||
+                        dropoffLocationError ||
+                        shoppingDeliveryError}
+                  </span>
+                </div>
+              )}
+
               {!selectionValidation.valid ? (
                 <div className="flex items-start gap-2 text-red-700 dark:text-red-300 font-medium">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1097,7 +1518,13 @@ export function ServiceDetailModal({
                       ? 0
                       : selectionValidation.providerSubtotalInServiceCurrency > 0
                       ? selectionValidation.providerSubtotalInServiceCurrency
-                      : (item.priceKnown !== false && item.priceAmount > 0 ? item.priceAmount * participants : 0);
+                      : item.priceKnown !== false && item.priceAmount > 0
+                      ? item.priceAmount * participants
+                      : 0;
+                  const isPriceOnRequest =
+                    item.category !== 'restaurant' &&
+                    rawBasePrice === 0 &&
+                    (item.priceKnown === false || selectionValidation.hasPriceToVerify);
 
                   const sched = computeCategoryPaymentSchedule({
                     category: item.category,
@@ -1110,60 +1537,60 @@ export function ServiceDetailModal({
 
                   return (
                     <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-                      {/* Circuit Remuneration Transparency */}
+                      {/* Client Transparency: Single Dossier Fee & Direct Pricing */}
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-slate-900 dark:text-slate-100">
                             {isPartnerVerified
-                              ? 'Circuit B — Prestataire Partenaire Conventionné'
-                              : 'Circuit A — Prestataire Recensé (Non-conventionné)'}
+                              ? 'Prestataire Partenaire Conventionné'
+                              : 'Prestataire du Catalogue AMARO'}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
-                            {isPartnerVerified ? 'Commission partenaire 10%' : 'Marge individuelle transparente'}
+                          <span className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                            {CLIENT_TAXES_AND_FEES_LABEL}
                           </span>
                         </div>
 
-                        {/* Mandatory Formula Display */}
-                        {isPartnerVerified ? (
-                          <div className="space-y-1 text-slate-600 dark:text-slate-300">
-                            <p className="font-mono font-semibold text-emerald-800 dark:text-emerald-300">
-                              Prix affiché au client = {sched.providerPrice.toLocaleString('fr-FR')} FCFA (Prix réel direct du prestataire, sans aucun ajout).
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              Rémunération Amaro : Commission de 10% ({sched.commissionCircuitB?.toLocaleString('fr-FR')} FCFA) reversée par le partenaire après le séjour, en arrière-plan.
-                            </p>
-                          </div>
+                        {isPriceOnRequest ? (
+                          <p className="font-medium text-amber-800 dark:text-amber-300">
+                            Tarif sur demande : le prestataire confirmera son tarif réel avant tout règlement.
+                          </p>
                         ) : (
                           <div className="space-y-1 text-slate-600 dark:text-slate-300">
                             <p className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                              Prix prestataire : {sched.providerPrice.toLocaleString('fr-FR')} FCFA + Frais de service Amaro : {sched.amaroFee.toLocaleString('fr-FR')} FCFA = Total : {sched.totalClientPrice.toLocaleString('fr-FR')} FCFA
+                              {item.category === 'restaurant' ||
+                              item.category === 'site' ||
+                              item.category === 'translation'
+                                ? 'Réservé pour vous — Paiement sur place.'
+                                : `Prix prestataire : ${sched.providerPrice.toLocaleString('fr-FR')} FCFA`}
                             </p>
                             <p className="text-xs text-slate-500">
-                              Formule Circuit A : 6% du prix prestataire + 500 FCFA (plafonné à 4 000 FCFA, arrondi à la centaine).
+                              {CLIENT_TAXES_AND_FEES_LABEL} (réglés une seule fois par dossier).
                             </p>
                           </div>
                         )}
                       </div>
 
-                      {/* The 2 Separated Totals: À PAYER MAINTENANT vs À PAYER SUR PLACE */}
+                      {/* The 2 Separated Totals: À PAYER EN LIGNE vs À PAYER SUR PLACE */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="p-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 space-y-1">
                           <span className="text-xs font-bold uppercase tracking-wider text-teal-800 dark:text-teal-300 block">
-                            À PAYER MAINTENANT
+                            À PAYER EN LIGNE
                           </span>
                           <strong className="font-mono text-lg text-teal-950 dark:text-teal-100 block">
-                            {sched.payNowAmount.toLocaleString('fr-FR')} FCFA
+                            {item.category === 'restaurant' ||
+                            item.category === 'site' ||
+                            item.category === 'translation'
+                              ? '0 FCFA (réservé pour vous)'
+                              : isPriceOnRequest
+                              ? 'Tarif sur demande'
+                              : `${sched.payNowAmount.toLocaleString('fr-FR')} FCFA`}
                           </strong>
                           <span className="text-xs text-teal-900/80 dark:text-teal-300/80 block leading-tight">
-                            {item.category === 'accommodation'
-                              ? 'Paiement total à la réservation.'
-                              : item.category === 'transport'
-                              ? 'Paiement total à la réservation.'
-                              : item.category === 'site' || item.category === 'translation'
-                              ? 'Acompte de 30% (+ Frais de service Amaro).'
-                              : sched.isRestaurantFixedMenu
-                              ? 'Menu fixe réglé à la réservation.'
-                              : 'Caution de garantie de 5 000 FCFA (déduite de l’addition).'}
+                            {isPriceOnRequest
+                              ? 'Montant confirmé par devis avant validation de votre paiement.'
+                              : item.category === 'accommodation' || item.category === 'transport'
+                              ? 'Transport et hébergement réglés en ligne à la réservation.'
+                              : 'Aucun paiement en ligne requis pour cette prestation.'}
                           </span>
                         </div>
 
@@ -1172,9 +1599,17 @@ export function ServiceDetailModal({
                             À PAYER SUR PLACE
                           </span>
                           <strong className="font-mono text-lg text-slate-900 dark:text-slate-100 block">
-                            {sched.payOnSiteAmount > 0
+                            {item.category === 'restaurant'
+                              ? 'Selon votre consommation'
+                              : item.category === 'site' || item.category === 'translation'
+                              ? sched.payOnSiteAmount > 0
+                                ? `${sched.payOnSiteAmount.toLocaleString('fr-FR')} FCFA`
+                                : 'Selon tarif convenu'
+                              : isPriceOnRequest
+                              ? 'À confirmer'
+                              : sched.payOnSiteAmount > 0
                               ? `${sched.payOnSiteAmount.toLocaleString('fr-FR')} FCFA`
-                              : '0 FCFA'}
+                              : 'Aucun reste à payer'}
                           </strong>
                           <span className="text-xs text-slate-600 dark:text-slate-400 block leading-tight">
                             {sched.payOnSiteDescription}
@@ -1316,9 +1751,19 @@ export function ServiceDetailModal({
                       <strong className="text-slate-800 dark:text-slate-200">
                         {rv.authorDisplayName} · {rv.rating}/5
                       </strong>
-                      <span>Séjour vérifié · {rv.createdAtIso.slice(0, 10)}</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        Séjour vérifié · {rv.createdAtIso.slice(0, 10)}
+                      </span>
                     </div>
                     <p className="text-slate-700 dark:text-slate-300 mt-1">{rv.comment}</p>
+                    {rv.providerReply && (
+                      <div className="mt-2 p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+                        <strong className="text-slate-900 dark:text-white">
+                          Réponse ({rv.providerReplyAuthorName || 'Prestataire'}) :
+                        </strong>{' '}
+                        {rv.providerReply}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1347,20 +1792,24 @@ export function ServiceDetailModal({
                 <strong>
                   {item.verifiedAt ? item.verifiedAt.slice(0, 10) : 'à vérifier lors d’une demande'}
                 </strong>
-                {item.sourceUrl && item.sourceUrl.startsWith('http') && (
-                  <>
-                    {' '}
-                    ·{' '}
-                    <a
-                      href={item.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-teal-700 dark:text-teal-400 hover:underline"
-                    >
-                      Lien source consulté
-                    </a>
-                  </>
-                )}
+                {(() => {
+                  const safeItemSrc = toSafeExternalUrl(item.sourceUrl);
+                  if (!safeItemSrc) return null;
+                  return (
+                    <>
+                      {' '}
+                      ·{' '}
+                      <a
+                        href={safeItemSrc}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-teal-700 dark:text-teal-400 hover:underline"
+                      >
+                        Lien source consulté
+                      </a>
+                    </>
+                  );
+                })()}
               </p>
             </div>
           </div>
@@ -1374,19 +1823,36 @@ export function ServiceDetailModal({
             >
               Fermer
             </button>
-            <button
-              type="button"
-              disabled={!selectionValidation.valid}
-              onClick={() => {
-                const prefill = buildPrefillPayload();
-                onClose();
-                onAddToJourney(item, prefill);
-              }}
-              className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl whitespace-nowrap shrink-0"
-            >
-              <CalendarPlus className="w-4 h-4" />
-              <span>Ajouter à mon séjour</span>
-            </button>
+            {sealedItemConflict && onOpenJourneyTab ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenJourneyTab();
+                }}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl whitespace-nowrap shrink-0"
+              >
+                <span>Modifier dans mon dossier</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSubmitSelection}
+                onClick={async () => {
+                  const prefill = buildPrefillPayload();
+                  await onAddToJourney(item, prefill);
+                  onClose();
+                }}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl whitespace-nowrap shrink-0"
+              >
+                <CalendarPlus className="w-4 h-4" />
+                <span>
+                  {isFolderReadOnly
+                    ? 'Dossier réglé (verrouillé)'
+                    : 'Ajouter à mon séjour'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -30,7 +30,13 @@ import {
 } from './lib/firebase';
 import { authorizedFetch } from './lib/apiClient';
 import {
+  computeAutoDailyBudget,
+  computeStayInclusiveDays,
+  getDefaultStayDates,
+} from './lib/formValidation';
+import {
   PENDING_ASSISTANT_DRAFT_KEY,
+  getScopedPendingAssistantDraftKey,
   type AssistantDraftItinerary,
   type CatalogueItem,
   type CommunityCommentDoc,
@@ -94,6 +100,8 @@ import type { LegalDocKey } from './components/amaro/LegalAndCharterModal';
 import {
   GUEST_GUIDED_DRAFT_KEY,
   createDefaultGuestGuidedDraft,
+  getGuestGuidedDraftKey,
+  getGuidedMetaStorageKey,
   type GuestGuidedStayDraft,
 } from './components/amaro/GuidedStayBuilder';
 import { CoteDivoireHomeShowcase } from './components/amaro/CoteDivoireHomeShowcase';
@@ -225,6 +233,47 @@ function formatFirestoreIso(raw: unknown): string {
 
 function getFolderStorageKey(uid: string): string {
   return `amaro_selected_folder_${uid}`;
+}
+
+function purgeBrowserDraftsForSession(uid?: string | null): void {
+  const prefixesToPurge = [
+    'amaro_guided_',
+    'amaro_selected_folder_',
+    'amaro_assistant_chat_',
+    'amaro_pending_',
+    'amaro_offline_travel_vault_',
+  ];
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k === GUEST_GUIDED_DRAFT_KEY ||
+        prefixesToPurge.some((p) => k.startsWith(p))
+      ) {
+        if (!uid || !k.includes(`_${uid}`) || prefixesToPurge.some((p) => k.startsWith(p))) {
+          localStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (!k) continue;
+      if (
+        k === PENDING_ASSISTANT_DRAFT_KEY ||
+        k === PENDING_ASSISTANT_PACK_KEY ||
+        prefixesToPurge.some((p) => k.startsWith(p))
+      ) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 interface StoredReferralAttribution {
@@ -409,6 +458,7 @@ function AmaroPlatform() {
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState<boolean>(false);
   const [isSigningIn] = useState<boolean>(false);
   const [hasAdminDoc, setHasAdminDoc] = useState<boolean>(false);
+  const [isAuthResolved, setIsAuthResolved] = useState<boolean>(false);
   const [firestoreProbe, setFirestoreProbe] = useState<{
     reachable: boolean;
     checkedAt: string;
@@ -479,20 +529,36 @@ function AmaroPlatform() {
   const [adminInboxNotifications, setAdminInboxNotifications] = useState<NotificationDoc[]>([]);
   const [sessionDraft, setSessionDraft] = useState<AssistantDraftItinerary | null>(() => {
     try {
-      const stored = sessionStorage.getItem(PENDING_ASSISTANT_DRAFT_KEY);
+      const stored = sessionStorage.getItem(getScopedPendingAssistantDraftKey(null));
       return stored ? JSON.parse(stored) : null;
     } catch {
       return null;
     }
   });
+  const [dismissedResumePrompt, setDismissedResumePrompt] = useState<boolean>(false);
 
-  const handleUpdateSessionDraft = useCallback((draft: AssistantDraftItinerary | null) => {
-    setSessionDraft(draft);
-  }, []);
+  const handleUpdateSessionDraft = useCallback(
+    (draft: AssistantDraftItinerary | null) => {
+      setSessionDraft(draft);
+      try {
+        const key = getScopedPendingAssistantDraftKey(authUser?.uid || null);
+        if (draft) {
+          sessionStorage.setItem(key, JSON.stringify(draft));
+        } else {
+          sessionStorage.removeItem(key);
+        }
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [authUser?.uid]
+  );
 
   const [guestGuidedDraft, setGuestGuidedDraft] = useState<GuestGuidedStayDraft>(() => {
     try {
-      const raw = localStorage.getItem(GUEST_GUIDED_DRAFT_KEY);
+      // Remove legacy unscoped v1 draft key if present so guest/accounts never cross-contaminate
+      localStorage.removeItem(GUEST_GUIDED_DRAFT_KEY);
+      const raw = localStorage.getItem(getGuestGuidedDraftKey(null));
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<GuestGuidedStayDraft>;
         if (parsed && typeof parsed === 'object') {
@@ -518,14 +584,17 @@ function AmaroPlatform() {
       setGuestGuidedDraft((prev) => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
         try {
-          localStorage.setItem(GUEST_GUIDED_DRAFT_KEY, JSON.stringify(next));
+          localStorage.setItem(
+            getGuestGuidedDraftKey(authUser?.uid || null),
+            JSON.stringify(next)
+          );
         } catch {
           // ignore storage quota errors
         }
         return next;
       });
     },
-    []
+    [authUser?.uid]
   );
 
   const handleDeleteGuestItem = useCallback(
@@ -1017,16 +1086,39 @@ function AmaroPlatform() {
       });
   }, [runFirestoreProbe, refreshProviderOffers, refreshCommunityPostsServer]);
 
-  // Auth state listener + automatic initial user document bootstrap
+  // Auth state listener + strict cross-account local draft isolation
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
+      const prevUid = lastSignedInUidRef.current;
       if (!user) {
-        if (lastSignedInUidRef.current) {
-          clearOfflineTravelSnapshot(lastSignedInUidRef.current);
-          lastSignedInUidRef.current = null;
+        if (prevUid) {
+          clearOfflineTravelSnapshot(prevUid);
         }
+        purgeBrowserDraftsForSession(prevUid);
+        lastSignedInUidRef.current = null;
         setOfflineSnapshot(null);
+        setSessionDraft(null);
+        setGuestGuidedDraft(createDefaultGuestGuidedDraft('CI'));
+        setDismissedResumePrompt(false);
+        setLastValidatedStage(null);
+        setLastBrainDiagnostic(null);
       } else {
+        if (prevUid !== user.uid) {
+          if (prevUid) {
+            clearOfflineTravelSnapshot(prevUid);
+          }
+          purgeBrowserDraftsForSession(prevUid);
+          setSelectedFolderIdState('');
+          setFolderItems([]);
+          setJournalEntries([]);
+          setFolderIntention(null);
+          setFolderExpenses([]);
+          setSessionDraft(null);
+          setGuestGuidedDraft(createDefaultGuestGuidedDraft('CI'));
+          setDismissedResumePrompt(false);
+          setLastValidatedStage(null);
+          setLastBrainDiagnostic(null);
+        }
         lastSignedInUidRef.current = user.uid;
         const cached = loadOfflineTravelSnapshot(user.uid);
         if (cached) setOfflineSnapshot(cached);
@@ -1070,14 +1162,21 @@ function AmaroPlatform() {
         setAdminPilotStocks([]);
         setAdminsList([]);
         setAuditLogs([]);
+        setIsAuthResolved(true);
         return;
       }
 
       if (canUserAccessFirestore(user)) {
         try {
-          const pubRef = doc(db, 'users', user.uid);
-          const snap = await getDoc(pubRef);
-          if (!snap.exists()) {
+          const [pubSnap, adminSnap] = await Promise.all([
+            getDoc(doc(db, 'users', user.uid)),
+            getDoc(doc(db, 'admins', user.uid)).catch(() => null),
+          ]);
+          if (adminSnap) {
+            setHasAdminDoc(adminSnap.exists());
+          }
+          if (!pubSnap.exists()) {
+            const pubRef = doc(db, 'users', user.uid);
             await setDoc(pubRef, {
               uid: user.uid,
               displayName: (user.displayName || 'Voyageur Amaro').slice(0, 95),
@@ -1102,6 +1201,7 @@ function AmaroPlatform() {
           handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
         }
       }
+      setIsAuthResolved(true);
     });
     return () => unsub();
   }, []);
@@ -1156,14 +1256,16 @@ function AmaroPlatform() {
       qReviews,
       (snap) => {
         setApprovedReviews(
-          snap.docs.map((d) => {
-            const raw = d.data() as any;
-            return {
-              id: d.id,
-              ...raw,
-              createdAtIso: raw.createdAtIso || formatFirestoreIso(raw.createdAt),
-            } as TravelerReviewDoc;
-          })
+          snap.docs
+            .map((d) => {
+              const raw = d.data() as any;
+              return {
+                id: d.id,
+                ...raw,
+                createdAtIso: raw.createdAtIso || formatFirestoreIso(raw.createdAt),
+              } as TravelerReviewDoc;
+            })
+            .filter((rv) => !rv.isDemoData && rv.moderationStatus === 'approved')
         );
       },
       (err) => reportFirestoreListenerError(err, OperationType.LIST, 'traveler_reviews')
@@ -1441,24 +1543,11 @@ function AmaroPlatform() {
           ...(d.data() as Omit<JourneyFolderDoc, 'id'>),
         }));
         setFolders(list);
+        // Never auto-select an unfinished dossier without explicit user choice;
+        // only keep a folder selected if it is still owned by this user or already active/paid.
         setSelectedFolderIdState((prev) => {
           if (prev && list.some((f) => f.id === prev)) return prev;
-          try {
-            const saved = localStorage.getItem(getFolderStorageKey(uid));
-            if (saved && list.some((f) => f.id === saved)) return saved;
-          } catch {
-            // ignore
-          }
-          const activeTrip = list.find((f) => f.status === 'active');
-          if (activeTrip) return activeTrip.id;
-          const planningTrip = list.find(
-            (f) =>
-              f.status === 'planning' ||
-              f.status === 'draft' ||
-              f.status === 'requests_in_progress'
-          );
-          if (planningTrip) return planningTrip.id;
-          return list[0]?.id || '';
+          return '';
         });
       },
       (err) => reportFirestoreListenerError(err, OperationType.LIST, 'journey_folders')
@@ -2306,6 +2395,61 @@ function AmaroPlatform() {
     [folders, selectedFolderId]
   );
 
+  const resumableFolderCandidate = useMemo(() => {
+    if (!authUser?.uid || activeFolder || dismissedResumePrompt) return null;
+    const candidates = folders.filter(
+      (f) => !['archived', 'abandoned', 'expired'].includes(f.status)
+    );
+    if (candidates.length === 0) return null;
+    return (
+      candidates.find((f) => f.status === 'active') ||
+      candidates.find((f) =>
+        ['planning', 'draft', 'coordinating', 'requests_in_progress'].includes(f.status)
+      ) ||
+      candidates[0]
+    );
+  }, [activeFolder, authUser?.uid, dismissedResumePrompt, folders]);
+
+  const activeGuidedMeta = useMemo(() => {
+    if (authUser?.uid && activeFolder?.id) {
+      try {
+        const raw = localStorage.getItem(
+          getGuidedMetaStorageKey(authUser.uid, activeFolder.id)
+        );
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            arrivalTime?: string;
+            departureTime?: string;
+          };
+          return {
+            arrivalTime:
+              parsed.arrivalTime || activeFolder.arrivalFlightTime || '14:30',
+            departureTime:
+              parsed.departureTime || activeFolder.returnFlightTime || '18:30',
+          };
+        }
+      } catch {
+        // ignore storage parse error
+      }
+      return {
+        arrivalTime: activeFolder.arrivalFlightTime || '14:30',
+        departureTime: activeFolder.returnFlightTime || '18:30',
+      };
+    }
+    return {
+      arrivalTime: guestGuidedDraft.arrivalTime || '14:30',
+      departureTime: guestGuidedDraft.departureTime || '18:30',
+    };
+  }, [
+    authUser?.uid,
+    activeFolder?.id,
+    activeFolder?.arrivalFlightTime,
+    activeFolder?.returnFlightTime,
+    activeTab,
+    guestGuidedDraft.arrivalTime,
+    guestGuidedDraft.departureTime,
+  ]);
+
   // Maintain per-UID offline travel vault (Carnet Hors-Ligne) synced with current folder & emergency info
   useEffect(() => {
     if (!authUser?.uid) return;
@@ -2371,8 +2515,13 @@ function AmaroPlatform() {
   }, [activeFolder, authUser, clientReservations, folders.length]);
 
   const handleSmartJourneyCta = useCallback(() => {
+    if (!selectedFolderId) {
+      setGuestGuidedDraft((prev) =>
+        prev.items.length === 0 ? createDefaultGuestGuidedDraft(selectedCountryCode || 'CI') : prev
+      );
+    }
     setActiveTab('journey');
-  }, []);
+  }, [selectedCountryCode, selectedFolderId]);
 
   // Auth Handlers (opens Google + Email/Password + Reset Modal)
   const handleSignIn = useCallback(() => {
@@ -2380,10 +2529,26 @@ function AmaroPlatform() {
   }, []);
 
   const handleSignOut = useCallback(async () => {
-    clearOfflineTravelSnapshot(authUser?.uid || lastSignedInUidRef.current);
+    const uidToClear = authUser?.uid || lastSignedInUidRef.current;
+    clearOfflineTravelSnapshot(uidToClear);
+    purgeBrowserDraftsForSession(uidToClear);
     setOfflineSnapshot(null);
+    setSelectedFolderIdState('');
+    setFolders([]);
+    setFolderItems([]);
+    setJournalEntries([]);
+    setFolderIntention(null);
+    setFolderExpenses([]);
+    setClientReservations([]);
+    setNotifications([]);
+    setSessionDraft(null);
+    setGuestGuidedDraft(createDefaultGuestGuidedDraft('CI'));
+    setDismissedResumePrompt(false);
+    setLastValidatedStage(null);
+    setLastBrainDiagnostic(null);
+    setActiveTab('explorer');
     await signOut(auth);
-    showToast('Session déconnectée et cache hors-ligne effacé.');
+    showToast('Session déconnectée et brouillons locaux effacés.');
   }, [authUser?.uid, showToast]);
 
   const createInternalNotification = async (
@@ -2426,12 +2591,15 @@ function AmaroPlatform() {
     }
   };
 
-  // Materialize Free Assistant Draft Itinerary into a real Journey Folder + Steps (Bloc 2.1)
+  // Materialize Free Assistant Draft Itinerary ONLY when the user explicitly clicks apply
   const handleApplyAssistantDraft = useCallback(
     async (draft: AssistantDraftItinerary) => {
       if (!authUser?.uid || !hasFirestoreSession) {
         try {
-          sessionStorage.setItem(PENDING_ASSISTANT_DRAFT_KEY, JSON.stringify(draft));
+          sessionStorage.setItem(
+            getScopedPendingAssistantDraftKey(null),
+            JSON.stringify(draft)
+          );
         } catch {
           // ignore
         }
@@ -2439,7 +2607,6 @@ function AmaroPlatform() {
         return;
       }
 
-      const folderId = makeSafeId('folder');
       const loadedCountries = await getCountriesForCode(selectedCountryCode);
       const activeCountryDef =
         loadedCountries.find((c) => c.code === selectedCountryCode) ||
@@ -2449,42 +2616,62 @@ function AmaroPlatform() {
         draft.preferredCities?.[0] ||
         draft.cities?.[0] ||
         activeCountryDef.cities[0]?.id ||
-        'capitale';
-      const startDate =
-        draft.startDate || new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
-      const endDate = draft.endDate || startDate;
-      const estimatedTotal = Math.max(
+        'abidjan';
+      const defaultDates = getDefaultStayDates(
+        Math.max(1, Number(countrySetting?.minBookingAdvanceDays ?? 1)),
+        5
+      );
+      const startDate = draft.startDate || defaultDates.arrivalDate;
+      const endDate =
+        draft.endDate && draft.endDate > startDate ? draft.endDate : defaultDates.departureDate;
+      const daysCount = computeStayInclusiveDays(startDate, endDate);
+      const rawTotal = Math.max(
         0,
         Number(draft.estimatedTotalXof || draft.knownBudgetXof || 0)
       );
-      const daysCount = Math.max(1, draft.daysCount || 1);
-      const dailyBudget = Math.round(estimatedTotal / daysCount);
+      const totalBudget =
+        rawTotal > 0
+          ? Math.round(rawTotal)
+          : activeCountryDef.currency === 'XOF' || activeCountryDef.currency === 'XAF'
+          ? 250_000
+          : 800;
+      const dailyBudget = computeAutoDailyBudget(totalBudget, daysCount);
       const rawSteps =
         draft.dailySteps && draft.dailySteps.length > 0
           ? draft.dailySteps
           : draft.steps || [];
 
       try {
-        await setDoc(doc(db, 'journey_folders', folderId), {
-          ownerId: authUser.uid,
-          title: draft.title.slice(0, 135),
-          countryCode: activeCountryDef.code,
-          primaryCityId,
-          startDate,
-          endDate,
-          travelersCount: Math.max(1, Math.min(50, Math.round(draft.travelersCount || 2))),
-          totalBudget: estimatedTotal > 0 ? estimatedTotal : activeCountryDef.currency === 'XOF' || activeCountryDef.currency === 'XAF' ? 250_000 : 800,
-          dailyBudget: dailyBudget > 0 ? dailyBudget : activeCountryDef.currency === 'XOF' || activeCountryDef.currency === 'XAF' ? 45_000 : 120,
-          currency: activeCountryDef.currency || 'XOF',
-          preferencesNotes: `Généré via l’Assistant AMARO (${draft.summary || draft.intentionSummary || 'Découverte'})`.slice(
-            0,
-            950
-          ),
-          status: 'planning',
-          dossierFeeStatus: 'pending',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const resp = await authorizedFetch('/api/amaro/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: draft.title.slice(0, 135),
+            countryCode: activeCountryDef.code,
+            primaryCityId,
+            startDate,
+            endDate,
+            travelersCount: Math.max(1, Math.min(30, Math.round(draft.travelersCount || 2))),
+            adultsCount: Math.max(1, Math.min(30, Math.round(draft.travelersCount || 2))),
+            childrenCount: 0,
+            totalBudget,
+            dailyBudget,
+            currency: activeCountryDef.currency || 'XOF',
+            preferencesNotes: `Proposition Assistant AMARO (${draft.summary || draft.intentionSummary || 'Découverte'})`.slice(
+              0,
+              950
+            ),
+          }),
         });
+        const folderRes = await resp.json().catch(() => ({}));
+        if (!resp.ok || !folderRes?.folder?.id) {
+          showToast(
+            folderRes?.error ||
+              'Impossible de créer le dossier depuis cette proposition d’itinéraire.'
+          );
+          return;
+        }
+        const folderId = String(folderRes.folder.id);
 
         for (const step of rawSteps) {
           if ((step as any).isFreeTimeBlock || !step.serviceId) continue;
@@ -2524,9 +2711,11 @@ function AmaroPlatform() {
         }
 
         setSelectedFolderId(folderId);
+        setDismissedResumePrompt(true);
         setSessionDraft(null);
         try {
-          sessionStorage.removeItem(PENDING_ASSISTANT_DRAFT_KEY);
+          sessionStorage.removeItem(getScopedPendingAssistantDraftKey(authUser.uid));
+          sessionStorage.removeItem(getScopedPendingAssistantDraftKey(null));
         } catch {
           // ignore
         }
@@ -2535,202 +2724,72 @@ function AmaroPlatform() {
           'Votre proposition d’itinéraire a été transformée en dossier de voyage modifiable.'
         );
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `journey_folders/${folderId}`);
-      }
-    },
-    [authUser?.uid, hasFirestoreSession, selectedCountryCode, setSelectedFolderId, showToast]
-  );
-
-  // Automatically restore pending draft saved before sign-in so work is never lost
-  const pendingDraftRestoredRef = useRef<string>('');
-  useEffect(() => {
-    if (!authUser?.uid || !hasFirestoreSession) return;
-    if (pendingDraftRestoredRef.current === authUser.uid) return;
-    try {
-      const raw = sessionStorage.getItem(PENDING_ASSISTANT_DRAFT_KEY);
-      if (!raw) return;
-      pendingDraftRestoredRef.current = authUser.uid;
-      sessionStorage.removeItem(PENDING_ASSISTANT_DRAFT_KEY);
-      const parsed = JSON.parse(raw) as AssistantDraftItinerary;
-      if (
-        parsed &&
-        ((Array.isArray(parsed.dailySteps) && parsed.dailySteps.length > 0) ||
-          (Array.isArray(parsed.steps) && parsed.steps.length > 0))
-      ) {
-        void handleApplyAssistantDraft(parsed);
-      }
-    } catch {
-      // ignore malformed session draft
-    }
-  }, [authUser?.uid, handleApplyAssistantDraft, hasFirestoreSession]);
-
-  // Automatically finalize a pending 3-pack booking saved before sign-in
-  const pendingPackBookedRef = useRef<string>('');
-  useEffect(() => {
-    if (!authUser?.uid || !authUser.emailVerified || !hasFirestoreSession) return;
-    if (pendingPackBookedRef.current === authUser.uid) return;
-    try {
-      const raw = sessionStorage.getItem(PENDING_ASSISTANT_PACK_KEY);
-      if (!raw) return;
-      pendingPackBookedRef.current = authUser.uid;
-      sessionStorage.removeItem(PENDING_ASSISTANT_PACK_KEY);
-      const parsed = JSON.parse(raw);
-      void (async () => {
-        try {
-          const res = await authorizedFetch('/api/amaro/assistant/book-pack', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(parsed),
-          });
-          const body = await res.json();
-          if (res.ok && body?.folderId) {
-            setSelectedFolderId(String(body.folderId));
-            setEntryMode('country');
-            setActiveTab('journey');
-            setForceReservationsSubTabNonce((n) => n + 1);
-            showToast(
-              `Votre pack a généré ${body.reservationsCount || ''} réservation(s) prête(s) à valider et payer.`
-            );
-          } else if (body?.error) {
-            showToast(body.error);
-          }
-        } catch {
-          showToast('Reconnectez-vous et relancez la confirmation du pack.');
-        }
-      })();
-    } catch {
-      // ignore malformed pending pack
-    }
-  }, [authUser?.uid, authUser?.emailVerified, hasFirestoreSession, setSelectedFolderId, showToast]);
-
-  // Automatically sync local guest guided draft into Firestore upon sign-in (ref-guarded against duplicates)
-  const guestGuidedRestoredRef = useRef<string>('');
-  useEffect(() => {
-    if (!authUser?.uid || !hasFirestoreSession) return;
-    if (guestGuidedRestoredRef.current === authUser.uid) return;
-    if (guestGuidedDraft.items.length === 0) return;
-
-    guestGuidedRestoredRef.current = authUser.uid;
-    const draftSnapshot = guestGuidedDraft;
-
-    (async () => {
-      try {
-        const folderId = makeSafeId('folder');
-        await setDoc(doc(db, 'journey_folders', folderId), {
-          ownerId: authUser.uid,
-          title: (draftSnapshot.title || `Mon Séjour — ${draftSnapshot.countryCode}`).slice(0, 135),
-          countryCode: draftSnapshot.countryCode || 'CI',
-          primaryCityId: draftSnapshot.lodgingCityId || 'abidjan',
-          startDate: draftSnapshot.arrivalDate,
-          endDate: draftSnapshot.departureDate,
-          travelersCount: Math.max(1, Math.min(50, Math.round(draftSnapshot.travelersCount || 2))),
-          totalBudget: 350_000,
-          dailyBudget: 50_000,
-          currency: 'XOF',
-          preferencesNotes: `Préparé en mode invité (${draftSnapshot.arrivalAirport})`,
-          status: 'planning',
-          dossierFeeStatus: 'pending',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        for (const it of draftSnapshot.items) {
-          const itemId = makeSafeId('step');
-          await setDoc(doc(db, 'journey_folders', folderId, 'items', itemId), {
-            folderId,
-            ownerId: authUser.uid,
-            serviceId: it.serviceId,
-            providerId: it.providerId || 'dir-guest',
-            serviceTitle: it.serviceTitle.slice(0, 155),
-            category: it.category,
-            cityId: it.cityId,
-            date: it.date,
-            startTime: it.startTime,
-            endTime: it.endTime,
-            durationMinutes: it.durationMinutes,
-            estimatedCost: it.estimatedCost,
-            currency: it.currency,
-            stage: 'envisaged',
-            notes: (it.notes || '').slice(0, 580),
-            ...(it.selectedOffersJson ? { selectedOffersJson: it.selectedOffersJson } : {}),
-            ...(typeof it.hasPriceToVerify === 'boolean' ? { hasPriceToVerify: it.hasPriceToVerify } : {}),
-            ...(it.checkOutDate ? { checkOutDate: it.checkOutDate } : {}),
-            ...(it.pickupLocation ? { pickupLocation: it.pickupLocation } : {}),
-            ...(it.dropoffLocation ? { dropoffLocation: it.dropoffLocation } : {}),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        setSelectedFolderId(folderId);
-        try {
-          localStorage.removeItem(GUEST_GUIDED_DRAFT_KEY);
-        } catch {
-          // ignore
-        }
-        setGuestGuidedDraft(createDefaultGuestGuidedDraft(draftSnapshot.countryCode || 'CI'));
-        showToast(
-          `Votre séjour préparé (${draftSnapshot.items.length} étape(s)) a été enregistré dans votre dossier.`
-        );
-      } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'journey_folders');
       }
-    })();
-  }, [authUser?.uid, guestGuidedDraft, hasFirestoreSession, setSelectedFolderId, showToast]);
+    },
+    [
+      authUser?.uid,
+      countrySetting?.minBookingAdvanceDays,
+      hasFirestoreSession,
+      selectedCountryCode,
+      setSelectedFolderId,
+      showToast,
+    ]
+  );
 
-  // Ensure user reuses an existing non-archived folder before creating one
+  // Create a server-validated folder ONLY when user actively submits an action requiring a folder
   const ensureActiveFolderId = async (): Promise<string> => {
     if (activeFolder?.id && activeFolder.status !== 'archived') return activeFolder.id;
-    const reusable =
-      folders.find((f) => f.status === 'active') ||
-      folders.find(
-        (f) =>
-          f.status === 'planning' ||
-          f.status === 'draft' ||
-          f.status === 'coordinating' ||
-          f.status === 'requests_in_progress'
-      );
-    if (reusable) {
-      setSelectedFolderId(reusable.id);
-      return reusable.id;
-    }
     if (!authUser?.uid) throw new Error('Non authentifié');
 
-    const newFolderId = makeSafeId('folder');
     const loadedCountries = await getCountriesForCode(selectedCountryCode);
     const activeCountryDef =
       loadedCountries.find((c) => c.code === selectedCountryCode) ||
       loadedCountries.find((c) => c.code === 'CI') ||
       loadedCountries[0];
-    try {
-      await setDoc(doc(db, 'journey_folders', newFolderId), {
-        ownerId: authUser.uid,
+
+    const defaultDates = getDefaultStayDates(
+      Math.max(1, Number(countrySetting?.minBookingAdvanceDays ?? 1)),
+      6
+    );
+    const totalBudget =
+      userSavedPrefs?.preferredStanding === 'haut_de_gamme' ? 600_000 : 300_000;
+    const daysCount = computeStayInclusiveDays(
+      defaultDates.arrivalDate,
+      defaultDates.departureDate
+    );
+    const dailyBudget = computeAutoDailyBudget(totalBudget, daysCount);
+
+    const resp = await authorizedFetch('/api/amaro/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
         title: `Mon Séjour — ${activeCountryDef.nameFr}`,
         countryCode: activeCountryDef.code,
-        primaryCityId: activeCountryDef.cities[0]?.id || 'capitale',
-        startDate: '2026-11-15',
-        endDate: '2026-11-21',
+        primaryCityId: activeCountryDef.cities[0]?.id || 'abidjan',
+        startDate: defaultDates.arrivalDate,
+        endDate: defaultDates.departureDate,
         travelersCount: 2,
-        totalBudget: userSavedPrefs?.preferredStanding === 'haut_de_gamme' ? 600_000 : 300_000,
-        dailyBudget: userSavedPrefs?.preferredStanding === 'haut_de_gamme' ? 85_000 : 45_000,
+        adultsCount: 2,
+        childrenCount: 0,
+        totalBudget,
+        dailyBudget,
         currency: activeCountryDef.currency || 'XOF',
         preferencesNotes: userSavedPrefs?.dietaryNotes
           ? `Préférences enregistrées : ${userSavedPrefs.dietaryNotes}`.slice(0, 950)
-          : 'Dossier initialisé automatiquement',
-        status: 'planning',
-        dossierFeeStatus: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      setSelectedFolderId(newFolderId);
-      return newFolderId;
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.CREATE,
-        `journey_folders/${newFolderId}`
-      );
+          : 'Dossier ouvert sur sélection de prestation',
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.folder?.id) {
+      const errMsg = data?.error || 'Impossible de créer ce dossier de voyage.';
+      showToast(errMsg);
+      throw new Error(errMsg);
     }
+    const newFolderId = String(data.folder.id);
+    setSelectedFolderId(newFolderId);
+    setDismissedResumePrompt(true);
+    return newFolderId;
   };
 
   // Journey Folder Handlers
@@ -2741,6 +2800,8 @@ function AmaroPlatform() {
     startDate: string;
     endDate: string;
     travelersCount: number;
+    adultsCount?: number;
+    childrenCount?: number;
     totalBudget: number;
     dailyBudget: number;
     currency: CurrencyCode;
@@ -2761,6 +2822,7 @@ function AmaroPlatform() {
         return;
       }
       setSelectedFolderId(String(data.folder.id));
+      setDismissedResumePrompt(true);
       showToast(
         data.folder.isUrgent
           ? 'Dossier créé (départ imminent < 72 h : équipe AMARO prévenue).'
@@ -2776,17 +2838,32 @@ function AmaroPlatform() {
     totalBudget: number,
     dailyBudget: number,
     preferencesNotes: string
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      await updateDoc(doc(db, 'journey_folders', folderId), {
-        totalBudget,
-        dailyBudget,
-        preferencesNotes: preferencesNotes.slice(0, 950),
-        updatedAt: serverTimestamp(),
-      });
-      showToast('Plafonds budgétaires mis à jour.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `journey_folders/${folderId}`);
+      const resp = await authorizedFetch(
+        `/api/amaro/folders/${encodeURIComponent(folderId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            totalBudget,
+            dailyBudget,
+            preferencesNotes: preferencesNotes.slice(0, 950),
+          }),
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = data?.error || 'Budget invalide pour ce dossier.';
+        showToast(msg);
+        return { ok: false, error: msg };
+      }
+      showToast('Plafond budgétaire enregistré et vérifié.');
+      return { ok: true };
+    } catch {
+      const msg = 'Erreur réseau lors de la mise à jour du budget.';
+      showToast(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -2818,21 +2895,128 @@ function AmaroPlatform() {
       endDate: string;
       primaryCityId: string;
       travelersCount: number;
+      adultsCount?: number;
+      childrenCount?: number;
+      arrivalFlightTime?: string;
+      returnFlightTime?: string;
     }
   ) => {
     try {
-      await updateDoc(doc(db, 'journey_folders', folderId), {
-        startDate: payload.startDate.slice(0, 20),
-        endDate: payload.endDate.slice(0, 20),
-        primaryCityId: payload.primaryCityId,
-        travelersCount: Math.max(1, Math.min(50, Math.round(payload.travelersCount || 1))),
-        updatedAt: serverTimestamp(),
-      });
+      const resp = await authorizedFetch(
+        `/api/amaro/folders/${encodeURIComponent(folderId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error || 'Dates ou voyageurs invalides pour ce dossier.');
+        return;
+      }
       showToast('Dates, ville d’arrivée et voyageurs enregistrés dans votre dossier.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `journey_folders/${folderId}`);
+    } catch {
+      showToast('Erreur réseau lors de l’enregistrement des dates.');
     }
   };
+
+  const handleConfirmFolderRecap = async (
+    folderId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!authUser?.uid) {
+      return { ok: false, error: 'Connectez-vous pour valider votre récapitulatif.' };
+    }
+    try {
+      const resp = await authorizedFetch(
+        `/api/amaro/folders/${encodeURIComponent(folderId)}/confirm-recap`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg =
+          data?.error ||
+          'Complétez votre arrivée et votre hébergement avant de valider le récapitulatif.';
+        showToast(msg);
+        return { ok: false, error: msg };
+      }
+      showToast('Récapitulatif validé : le paiement des frais de dossier est maintenant débloqué.');
+      return { ok: true };
+    } catch {
+      const msg = 'Erreur réseau lors de la validation du récapitulatif.';
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const handleAdminListFolders = useCallback(async () => {
+    if (!isAdmin) return { ok: false, folders: [] as any[], error: 'Réservé administrateur.' };
+    try {
+      const resp = await authorizedFetch('/api/amaro/admin/folders');
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return { ok: false, folders: [], error: data?.error || 'Chargement impossible.' };
+      }
+      return {
+        ok: true,
+        folders: Array.isArray(data?.folders) ? data.folders : [],
+      };
+    } catch {
+      return { ok: false, folders: [], error: 'Erreur réseau.' };
+    }
+  }, [isAdmin]);
+
+  const handleAdminCleanupSelectedFolders = useCallback(
+    async (folderIds: string[], _deleteReservations = true) => {
+      if (!isAdmin) {
+        return { ok: false, deletedFoldersCount: 0, deletedReservationsCount: 0, skipped: [] as Array<{ folderId: string; reason: string }>, error: 'Réservé administrateur.' };
+      }
+      try {
+        const resp = await authorizedFetch('/api/amaro/admin/folders/cleanup-selected', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ folderIds, confirmCleanup: true }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showToast(data?.error || 'Nettoyage impossible.');
+          return {
+            ok: false,
+            deletedFoldersCount: 0,
+            deletedReservationsCount: 0,
+            error: data?.error || 'Nettoyage impossible.',
+          };
+        }
+        const deletedList: string[] = Array.isArray(data?.deleted) ? data.deleted : [];
+        const skippedList: Array<{ folderId: string; reason: string }> = Array.isArray(data?.skipped)
+          ? data.skipped
+          : [];
+        showToast(
+          skippedList.length > 0
+            ? `${deletedList.length} dossier(s) supprimé(s) · ${skippedList.length} ignoré(s).`
+            : `${deletedList.length} dossier(s) et leurs éléments associés supprimés.`
+        );
+        return {
+          ok: true,
+          deletedFoldersCount: deletedList.length,
+          deletedReservationsCount: deletedList.length,
+          skipped: skippedList,
+        };
+      } catch {
+        return {
+          ok: false,
+          deletedFoldersCount: 0,
+          deletedReservationsCount: 0,
+          error: 'Erreur réseau.',
+        };
+      }
+    },
+    [isAdmin, showToast]
+  );
 
   // Côte d'Ivoire Accueil Social Feed Handlers (Publications, Photos, J'aime, Commentaires)
   const handleCreateCommunityPost = async (payload: {
@@ -3210,35 +3394,38 @@ function AmaroPlatform() {
     }
   };
 
-  // On-Site Expense Entry Save (Bloc 6.1)
+  // On-Site Expense Entry Save (Server-validated Bloc 6.1)
   const handleAddFolderExpense = async (payload: {
     label: string;
     category: ServiceCategory;
     amount: number;
     currency: CurrencyCode;
     date: string;
-  }) => {
-    if (!authUser?.uid || !selectedFolderId) return;
-    const expId = makeSafeId('exp');
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!authUser?.uid || !selectedFolderId) {
+      return { ok: false, error: 'Sélectionnez un dossier de voyage pour enregistrer une dépense.' };
+    }
     try {
-      await setDoc(doc(db, 'journey_folders', selectedFolderId, 'expenses', expId), {
-        folderId: selectedFolderId,
-        ownerId: authUser.uid,
-        label: payload.label.slice(0, 155),
-        category: payload.category,
-        amount: Math.max(0, Number(payload.amount)),
-        currency: payload.currency,
-        date: payload.date.slice(0, 20),
-        createdAtIso: new Date().toISOString(),
-        createdAt: serverTimestamp(),
-      });
-      showToast('Dépense sur place ajoutée au suivi budgétaire.');
-    } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.CREATE,
-        `journey_folders/${selectedFolderId}/expenses/${expId}`
+      const resp = await authorizedFetch(
+        `/api/amaro/folders/${encodeURIComponent(selectedFolderId)}/expenses`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
       );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = data?.error || 'Impossible d’enregistrer cette dépense.';
+        showToast(msg);
+        return { ok: false, error: msg };
+      }
+      showToast('Dépense sur place ajoutée au suivi budgétaire.');
+      return { ok: true };
+    } catch {
+      const msg = 'Erreur réseau lors de l’ajout de la dépense.';
+      showToast(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -3301,41 +3488,38 @@ function AmaroPlatform() {
     }
   };
 
-  // Post-Stay Verified Traveler Review & Private Provider Thank-You (Bloc 6.3 & 9.5)
+  // Post-Stay Verified Traveler Review (server-enforced confirmed & completed stay)
   const handleSubmitTravelerReview = async (payload: {
     reservation: ReservationDoc;
     rating: number;
     comment: string;
   }) => {
     if (!authUser?.uid) return;
-    const revId = makeSafeId('rev');
-    const displayLabel = (
-      userPublic?.displayName ||
-      authUser.displayName ||
-      'Voyageur vérifié'
-    ).slice(0, 95);
     try {
-      await setDoc(doc(db, 'traveler_reviews', revId), {
-        reservationId: payload.reservation.id,
-        folderId: payload.reservation.folderId,
-        serviceId: payload.reservation.serviceId,
-        serviceTitle: payload.reservation.serviceTitle.slice(0, 155),
-        cityId: payload.reservation.cityId,
-        clientId: authUser.uid,
-        authorId: authUser.uid,
-        authorDisplayName: displayLabel,
-        authorName: displayLabel,
-        rating: Math.max(1, Math.min(5, Math.round(payload.rating))),
-        comment: payload.comment.slice(0, 1900),
-        moderationStatus: 'pending',
-        verifiedStay: payload.reservation.status === 'confirmed',
-        createdAtIso: new Date().toISOString(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const resp = await authorizedFetch('/api/amaro/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reservationId: payload.reservation.id,
+          rating: Math.max(1, Math.min(5, Math.round(payload.rating))),
+          comment: payload.comment.slice(0, 1900),
+        }),
       });
-      showToast('Votre avis vérifié a été transmis à la modération AMARO.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `traveler_reviews/${revId}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error || 'Impossible de déposer cet avis.');
+        return;
+      }
+      if (data?.review) {
+        const saved = data.review as TravelerReviewDoc;
+        setMyTravelerReviews((prev) => {
+          const rest = prev.filter((item) => item.id !== saved.id);
+          return [saved, ...rest];
+        });
+      }
+      showToast('Votre avis « Séjour vérifié » a été transmis à la modération AMARO.');
+    } catch {
+      showToast('Erreur réseau lors de l’envoi de votre avis vérifié.');
     }
   };
 
@@ -3382,13 +3566,26 @@ function AmaroPlatform() {
     startTime: string,
     notes: string,
     extras?: ExplorerBookingExtras
-  ) => {
+  ): Promise<boolean> => {
     const existingForValidation = authUser?.uid ? folderItems : guestGuidedDraft.items;
 
     const brainRes = await fetch('/api/amaro/brain/validate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        ...(authUser?.uid && activeFolder?.id ? { folderId: activeFolder.id } : {}),
+        folderStartDate: authUser?.uid ? activeFolder?.startDate : guestGuidedDraft.arrivalDate,
+        folderEndDate: authUser?.uid ? activeFolder?.endDate : guestGuidedDraft.departureDate,
+        arrivalFlightTime: activeGuidedMeta.arrivalTime,
+        returnFlightTime: activeGuidedMeta.departureTime,
+        travelersCount: authUser?.uid
+          ? activeFolder?.travelersCount
+          : guestGuidedDraft.travelersCount,
+        ...(extras?.shoppingDeliveryMode
+          ? { shoppingDeliveryMode: extras.shoppingDeliveryMode }
+          : {}),
+        ...(extras?.shoppingAddress ? { shoppingAddress: extras.shoppingAddress } : {}),
+        ...(extras?.dropoffLocation ? { dropoffLocation: extras.dropoffLocation } : {}),
         existingItems: existingForValidation,
         candidate: {
           serviceId: item.id,
@@ -3424,7 +3621,7 @@ function AmaroPlatform() {
         conflicts: Array.isArray(brainData.conflicts) ? brainData.conflicts : [conflictMsg],
         addedAtNonce: Date.now(),
       });
-      return;
+      return false;
     }
 
     const computedEstimatedCost =
@@ -3494,7 +3691,7 @@ function AmaroPlatform() {
       setLastValidatedStage({ category: item.category, nonce: Date.now() });
       setForceAgendaSubTabNonce((n) => n + 1);
       setActiveTab('journey');
-      return;
+      return true;
     }
 
     const folderId = await ensureActiveFolderId();
@@ -3553,12 +3750,14 @@ function AmaroPlatform() {
       setLastValidatedStage({ category: item.category, nonce: Date.now() });
       setForceAgendaSubTabNonce((n) => n + 1);
       setActiveTab('journey');
+      return true;
     } catch (err) {
       handleFirestoreError(
         err,
         OperationType.CREATE,
         `journey_folders/${folderId}/items/${itemId}`
       );
+      return false;
     }
   };
 
@@ -3575,8 +3774,16 @@ function AmaroPlatform() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        folderId: selectedFolderId,
+        excludeItemId: item.id,
+        folderStartDate: activeFolder?.startDate,
+        folderEndDate: activeFolder?.endDate,
+        arrivalFlightTime: activeGuidedMeta.arrivalTime,
+        returnFlightTime: activeGuidedMeta.departureTime,
+        travelersCount: activeFolder?.travelersCount,
         existingItems: otherItems,
         candidate: {
+          id: item.id,
           serviceId: item.serviceId,
           providerId: item.providerId,
           serviceTitle: item.serviceTitle,
@@ -3713,8 +3920,8 @@ function AmaroPlatform() {
     participants: number,
     stockId?: string,
     extras?: ExplorerBookingExtras
-  ) => {
-    if (!authUser?.uid) return;
+  ): Promise<boolean> => {
+    if (!authUser?.uid) return false;
     const folderId = await ensureActiveFolderId();
 
     try {
@@ -3735,6 +3942,10 @@ function AmaroPlatform() {
           ...(extras?.transportScope ? { transportScope: extras.transportScope } : {}),
           ...(extras?.pickupLocation ? { pickupLocation: extras.pickupLocation } : {}),
           ...(extras?.dropoffLocation ? { dropoffLocation: extras.dropoffLocation } : {}),
+          ...(extras?.shoppingDeliveryMode
+            ? { shoppingDeliveryMode: extras.shoppingDeliveryMode }
+            : {}),
+          ...(extras?.shoppingAddress ? { shoppingAddress: extras.shoppingAddress } : {}),
         }),
       });
       const data = await res.json();
@@ -3749,8 +3960,10 @@ function AmaroPlatform() {
           });
         }
         showToast(data?.error || 'Demande de réservation refusée par le serveur.');
-        setActiveTab('journey');
-        return;
+        if (res.status === 402 || /frais de dossier/i.test(String(data?.error || ''))) {
+          setActiveTab('journey');
+        }
+        return false;
       }
 
       if (Array.isArray(data?.warnings)) {
@@ -3778,9 +3991,12 @@ function AmaroPlatform() {
         );
       }
       setLastValidatedStage({ category: item.category, nonce: Date.now() });
+      setForceAgendaSubTabNonce((n) => n + 1);
       setActiveTab('journey');
+      return true;
     } catch {
       showToast('Impossible de contacter le serveur de réservation sécurisé.');
+      return false;
     }
   };
 
@@ -3820,6 +4036,15 @@ function AmaroPlatform() {
             ...(step.transportScope ? { transportScope: step.transportScope } : {}),
             ...(step.pickupLocation ? { pickupLocation: step.pickupLocation } : {}),
             ...(step.dropoffLocation ? { dropoffLocation: step.dropoffLocation } : {}),
+            ...(step.category === 'shopping' &&
+            step.dropoffLocation?.startsWith('Livraison hébergement :')
+              ? {
+                  shoppingDeliveryMode: 'livraison_hotel',
+                  shoppingAddress: step.dropoffLocation
+                    .replace(/^Livraison hébergement\s*:\s*/i, '')
+                    .trim(),
+                }
+              : {}),
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -3879,6 +4104,54 @@ function AmaroPlatform() {
     }
   };
 
+  // C1 & C2: Demande d'interprète sur mesure ou de changement d'interprète
+  const handleRequestConciergeInterpreter = async (payload: {
+    requestType: 'custom_interpreter' | 'interpreter_change';
+    language?: string;
+    date?: string;
+    cityId?: string;
+    reason?: string;
+    reservationId?: string;
+  }): Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }> => {
+    if (!authUser?.uid) {
+      handleSignIn();
+      return {
+        ok: false,
+        message: 'Connectez-vous pour transmettre votre demande à l’équipe AMARO.',
+      };
+    }
+    const folderId = await ensureActiveFolderId();
+    try {
+      const resp = await authorizedFetch('/api/amaro/concierge-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folderId,
+          ...payload,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg =
+          data?.error || 'Impossible d’enregistrer votre demande conciergerie.';
+        showToast(errMsg);
+        return { ok: false, message: errMsg };
+      }
+      const okMsg =
+        data?.message || 'Votre demande a bien été transmise à l’équipe AMARO.';
+      showToast(okMsg);
+      return {
+        ok: true,
+        message: okMsg,
+        whatsappUrl: data?.whatsappUrl || null,
+      };
+    } catch {
+      const errMsg = 'Erreur réseau lors de l’envoi de votre demande conciergerie.';
+      showToast(errMsg);
+      return { ok: false, message: errMsg };
+    }
+  };
+
   // Client Reservation Transitions (Server-Controlled State Machine)
   const handleClientValidateReservation = async (res: ReservationDoc) => {
     try {
@@ -3906,6 +4179,9 @@ function AmaroPlatform() {
     paymentDetails?: {
       paymentMethod?: string;
       transactionRef?: string;
+      payerPhone?: string;
+      paidAmountXof?: number;
+      proofImageDataUrl?: string;
       budgetOverrideConfirmed?: boolean;
     }
   ) => {
@@ -3922,6 +4198,16 @@ function AmaroPlatform() {
               : {}),
             ...(paymentDetails?.transactionRef
               ? { transactionRef: paymentDetails.transactionRef }
+              : {}),
+            ...(paymentDetails?.payerPhone
+              ? { payerPhone: paymentDetails.payerPhone }
+              : {}),
+            ...(typeof paymentDetails?.paidAmountXof === 'number' &&
+            paymentDetails.paidAmountXof > 0
+              ? { paidAmountXof: paymentDetails.paidAmountXof }
+              : {}),
+            ...(paymentDetails?.proofImageDataUrl
+              ? { proofImageDataUrl: paymentDetails.proofImageDataUrl }
               : {}),
             ...(paymentDetails?.budgetOverrideConfirmed
               ? { budgetOverrideConfirmed: true }
@@ -5727,6 +6013,9 @@ function AmaroPlatform() {
               commentsByPostId={commentsByPostId}
               onStartStay={() => {
                 setSelectedCountryCode('CI');
+                setSelectedFolderIdState('');
+                setDismissedResumePrompt(false);
+                setGuestGuidedDraft(createDefaultGuestGuidedDraft('CI'));
                 setActiveTab('journey');
               }}
               onOpenCatalogue={() => {
@@ -5752,6 +6041,16 @@ function AmaroPlatform() {
               onAddComment={handleAddPostComment}
               onReportPost={handleReportCommunityPost}
               onDeletePost={handleDeleteCommunityPost}
+              onOpenServiceFromDiscovery={(serviceId, cityId, category) => {
+                setExplorerJump({
+                  cityId,
+                  category,
+                  itemId: serviceId,
+                  nonce: Date.now(),
+                });
+                handleSelectCountry('CI');
+              }}
+              onNotify={showToast}
             />
 
             {/* Discreet Waitlist Modal for upcoming countries */}
@@ -5933,6 +6232,23 @@ function AmaroPlatform() {
               realLocalContributionTotalXof={realLocalContributionTotalXof}
               onOpenLegalDoc={(docKey) => setActiveLegalDoc(docKey)}
               externalJump={explorerJump}
+              activeFolderStartDate={
+                authUser?.uid ? activeFolder?.startDate : guestGuidedDraft.arrivalDate
+              }
+              activeFolderEndDate={
+                authUser?.uid ? activeFolder?.endDate : guestGuidedDraft.departureDate
+              }
+              activeFolderArrivalFlightTime={activeGuidedMeta.arrivalTime}
+              activeFolderReturnFlightTime={activeGuidedMeta.departureTime}
+              isFolderReadOnly={Boolean(
+                activeFolder &&
+                  (['paid', 'active', 'completed', 'archived', 'abandoned', 'expired'].includes(
+                    activeFolder.status
+                  ) ||
+                    clientReservations.some(
+                      (r) => r.folderId === activeFolder.id && r.paymentStatus === 'succeeded'
+                    ))
+              )}
             />
           )}
 
@@ -5943,15 +6259,25 @@ function AmaroPlatform() {
               rateInfo={rateInfo}
               selectedCountryCode={selectedCountryCode}
               isSignedIn={Boolean(authUser)}
+              authUserUid={authUser?.uid || null}
               onRequireSignIn={handleSignIn}
               catalogue={combinedCatalogue}
               folders={folders}
               activeFolder={activeFolder}
-              onSelectFolder={setSelectedFolderId}
+              resumableFolderCandidate={resumableFolderCandidate}
+              onDismissResumePrompt={() => setDismissedResumePrompt(true)}
+              onSelectFolder={(folderId) => {
+                setSelectedFolderId(folderId);
+                if (!folderId) {
+                  setDismissedResumePrompt(true);
+                  setGuestGuidedDraft(createDefaultGuestGuidedDraft(selectedCountryCode || 'CI'));
+                }
+              }}
               onCreateFolder={handleCreateFolder}
               onUpdateFolderBudget={handleUpdateFolderBudget}
               onUpdateFolderStatus={handleUpdateFolderStatus}
               onUpdateFolderDatesOrCity={handleUpdateFolderDatesOrCity}
+              onConfirmFolderRecap={handleConfirmFolderRecap}
               onDeleteFolder={handleDeleteFolder}
               folderItems={folderItems}
               onUpdateJourneyItem={handleUpdateJourneyItem}
@@ -6017,6 +6343,7 @@ function AmaroPlatform() {
               publicCommunityPosts={mergedCommunityPosts}
               onSharePublicCarnet={handleSharePublicCarnet}
               onRevokePublicCarnet={handleRevokePublicCarnet}
+              onRequestConciergeInterpreter={handleRequestConciergeInterpreter}
               onClearOfflineSnapshot={() => {
                 clearOfflineTravelSnapshot(authUser?.uid || lastSignedInUidRef.current);
                 setOfflineSnapshot(null);
@@ -6032,6 +6359,7 @@ function AmaroPlatform() {
               activeFolder={activeFolder}
               folderItems={folderItems}
               isSignedIn={Boolean(authUser)}
+              authUserUid={authUser?.uid || null}
               clientDisplayName={userPublic?.displayName || authUser?.displayName || ''}
               emergencyNumbers={emergencyNumbers}
               supportWhatsappNumber={countrySetting?.amaroWhatsappNumber}
@@ -6045,8 +6373,14 @@ function AmaroPlatform() {
               onRequireSignIn={handleSignIn}
               onApplyAssistantDraft={handleApplyAssistantDraft}
               selectedCountryCode={selectedCountryCode}
+              minBookingAdvanceDays={countrySetting?.minBookingAdvanceDays}
+              maxStayNights={countrySetting?.maxStayNights}
+              maxTravelersPerFolder={countrySetting?.maxTravelersPerFolder}
+              ciBudgetMinPerTravelerDayXof={countrySetting?.ciBudgetMinPerTravelerDayXof}
+              ciBudgetMaxPerTravelerDayXof={countrySetting?.ciBudgetMaxPerTravelerDayXof}
               onPackBooked={(result) => {
                 setSelectedFolderId(result.folderId);
+                setDismissedResumePrompt(true);
                 setEntryMode('country');
                 setActiveTab('journey');
                 setForceReservationsSubTabNonce((n) => n + 1);
@@ -6070,6 +6404,7 @@ function AmaroPlatform() {
               onRefreshOffers={() => void refreshProviderOffers()}
               providerReservations={providerReservations}
               providerThankYous={providerThankYous}
+              approvedReviews={approvedReviews}
               providerIdentityByRes={providerIdentityByRes}
               vaultKeyConfirmedByOwner={Boolean(countrySetting?.vaultKeyConfirmedByOwner)}
               platformContentMap={platformContentMap}
@@ -6114,6 +6449,7 @@ function AmaroPlatform() {
               isDark={isDark}
               onToggleTheme={() => setIsDark((v) => !v)}
               isSignedIn={Boolean(authUser)}
+              isAuthResolved={isAuthResolved}
               currentUserEmail={authUser?.email || null}
               isAdmin={isAdmin}
               onRequireSignIn={handleSignIn}
@@ -6181,7 +6517,10 @@ function AmaroPlatform() {
               onSyncPilotOfferActivation={handleSyncPilotOfferActivation}
               onSavePilotStock={handleSavePilotStock}
               onDeletePilotStock={handleDeletePilotStock}
+              onAdminListFolders={handleAdminListFolders}
+              onAdminCleanupSelectedFolders={handleAdminCleanupSelectedFolders}
               onDispatchReservationAction={handleDispatchReservationAction}
+              adminInboxNotifications={adminInboxNotifications}
               adminIdentityByRes={adminIdentityByRes}
               onNotify={showToast}
             />
