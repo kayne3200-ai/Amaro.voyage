@@ -43,23 +43,66 @@ async function initAmaroExpress(httpServer?: http.Server): Promise<Express> {
     if (process.env.DISABLE_HMR === undefined) {
       process.env.DISABLE_HMR = 'true';
     }
+    const isHmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        ...(process.env.DISABLE_HMR === 'true'
-          ? { hmr: false }
+        ...(isHmrDisabled
+          ? { hmr: false, ws: false }
           : httpServer
             ? { hmr: { server: httpServer } }
             : {}),
       },
       appType: 'spa',
     });
+    if (isHmrDisabled) {
+      app.get('/@vite/client', async (_req: Request, res: Response, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result?.code) {
+            return next();
+          }
+          const wsFactorySignature = 'const createWebSocketModuleRunnerTransport = (options) => {';
+          const patchedCode = result.code.includes(wsFactorySignature)
+            ? result.code.replace(
+                wsFactorySignature,
+                'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, disconnect() {}, send() {} }); const _disabledWebSocketTransportFactory = (options) => {'
+              )
+            : result.code.replace(
+                /transport\.connect\([^;]*\);?/g,
+                '/* HMR disabled: WebSocket connection skipped */'
+              );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(patchedCode);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

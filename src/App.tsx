@@ -24,6 +24,7 @@ import {
   auth,
   db,
   handleFirestoreError,
+  isTransientFirestoreOfflineError,
   OperationType,
   reportFirestoreListenerError,
   verifyFirestoreConnectivity,
@@ -36,6 +37,7 @@ import {
 } from './lib/formValidation';
 import {
   PENDING_ASSISTANT_DRAFT_KEY,
+  PENDING_ASSISTANT_PACK_KEY,
   getScopedPendingAssistantDraftKey,
   type AssistantDraftItinerary,
   type CatalogueItem,
@@ -118,7 +120,6 @@ import {
   type OfflineTravelSnapshot,
 } from './lib/offlineTravelVault';
 import { GlobalServiceSearchModal } from './components/amaro/GlobalServiceSearchModal';
-import { PENDING_ASSISTANT_PACK_KEY } from './components/amaro/AssistantRescueView';
 import type { PartnerRegistrationInput } from './components/amaro/AmaroPartnersView';
 
 type AmaroRegistryModule = typeof import('./data/amaroRegistry');
@@ -606,6 +607,87 @@ function AmaroPlatform() {
       showToast('Prestation retirée de votre séjour.');
     },
     [handleUpdateGuestDraft, showToast]
+  );
+
+  const handleUpdateGuestItem = useCallback(
+    async (
+      item: JourneyItemDoc,
+      nextDate: string,
+      nextStartTime: string,
+      nextNotes: string,
+      extras?: {
+        checkOutDate?: string;
+        pickupLocation?: string;
+        dropoffLocation?: string;
+      }
+    ) => {
+      const otherItems = guestGuidedDraft.items.filter((it) => it.id !== item.id);
+      const nextCheckOut = extras?.checkOutDate ?? item.checkOutDate;
+      if (item.category === 'accommodation' && nextCheckOut && nextCheckOut <= nextDate) {
+        showToast('La date de départ de l’hébergement doit être postérieure à l’arrivée.');
+        return;
+      }
+      const brainRes = await fetch('/api/amaro/brain/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folderId: 'guest-draft',
+          excludeItemId: item.id,
+          folderStartDate: guestGuidedDraft.arrivalDate,
+          folderEndDate: guestGuidedDraft.departureDate,
+          arrivalFlightTime: guestGuidedDraft.arrivalTime,
+          returnFlightTime: guestGuidedDraft.departureTime,
+          travelersCount: guestGuidedDraft.travelersCount,
+          existingItems: otherItems,
+          candidate: {
+            id: item.id,
+            serviceId: item.serviceId,
+            providerId: item.providerId,
+            serviceTitle: item.serviceTitle,
+            category: item.category,
+            cityId: item.cityId,
+            date: nextDate,
+            startTime: nextStartTime,
+            checkOutDate: nextCheckOut,
+            durationMinutes: item.durationMinutes,
+          },
+        }),
+      });
+      const brainData = await brainRes.json().catch(() => ({ valid: false }));
+      setLastBrainDiagnostic(brainData);
+
+      if (!brainData.valid) {
+        showToast(
+          brainData.conflicts?.[0] ||
+            'Modification bloquée : ce créneau est déjà occupé ou incompatible avec vos déplacements.'
+        );
+        return;
+      }
+
+      handleUpdateGuestDraft((prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === item.id
+            ? {
+                ...it,
+                date: nextDate,
+                startTime: nextStartTime,
+                endTime: String(brainData.computedEndTime || it.endTime),
+                notes: nextNotes.slice(0, 580),
+                ...(nextCheckOut !== undefined ? { checkOutDate: nextCheckOut.slice(0, 20) } : {}),
+                ...(extras?.pickupLocation !== undefined
+                  ? { pickupLocation: extras.pickupLocation.slice(0, 195) }
+                  : {}),
+                ...(extras?.dropoffLocation !== undefined
+                  ? { dropoffLocation: extras.dropoffLocation.slice(0, 195) }
+                  : {}),
+              }
+            : it
+        ),
+      }));
+      showToast('Étape mise à jour dans votre séjour.');
+    },
+    [guestGuidedDraft, handleUpdateGuestDraft, showToast]
   );
 
   const [lastBrainDiagnostic, setLastBrainDiagnostic] = useState<{
@@ -1167,15 +1249,45 @@ function AmaroPlatform() {
       }
 
       if (canUserAccessFirestore(user)) {
+        const readWithOfflineRetry = async <T,>(fn: () => Promise<T>): Promise<T> => {
+          const delaysMs = [0, 600, 1400];
+          let lastErr: unknown;
+          for (let i = 0; i < delaysMs.length; i += 1) {
+            if (delaysMs[i] > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delaysMs[i]));
+            }
+            try {
+              return await fn();
+            } catch (err) {
+              lastErr = err;
+              const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+              if (!isOnline || !isTransientFirestoreOfflineError(err)) {
+                throw err;
+              }
+            }
+          }
+          throw lastErr;
+        };
+
+        let pubSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
         try {
-          const [pubSnap, adminSnap] = await Promise.all([
-            getDoc(doc(db, 'users', user.uid)),
+          const [loadedPubSnap, adminSnap] = await Promise.all([
+            readWithOfflineRetry(() => getDoc(doc(db, 'users', user.uid))),
             getDoc(doc(db, 'admins', user.uid)).catch(() => null),
           ]);
+          pubSnap = loadedPubSnap;
           if (adminSnap) {
             setHasAdminDoc(adminSnap.exists());
           }
-          if (!pubSnap.exists()) {
+        } catch (err) {
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (isOnline && !isTransientFirestoreOfflineError(err)) {
+            reportFirestoreListenerError(err, OperationType.GET, `users/${user.uid}`);
+          }
+        }
+
+        if (pubSnap && !pubSnap.exists()) {
+          try {
             const pubRef = doc(db, 'users', user.uid);
             await setDoc(pubRef, {
               uid: user.uid,
@@ -1186,6 +1298,11 @@ function AmaroPlatform() {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+          } catch (err) {
+            reportFirestoreListenerError(err, OperationType.CREATE, `users/${user.uid}`);
+          }
+
+          try {
             const privRef = doc(db, 'users', user.uid, 'private', 'info');
             await setDoc(privRef, {
               uid: user.uid,
@@ -1196,9 +1313,13 @@ function AmaroPlatform() {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
+          } catch (err) {
+            reportFirestoreListenerError(
+              err,
+              OperationType.CREATE,
+              `users/${user.uid}/private/info`
+            );
           }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
         }
       }
       setIsAuthResolved(true);
@@ -3765,10 +3886,20 @@ function AmaroPlatform() {
     item: JourneyItemDoc,
     nextDate: string,
     nextStartTime: string,
-    nextNotes: string
+    nextNotes: string,
+    extras?: {
+      checkOutDate?: string;
+      pickupLocation?: string;
+      dropoffLocation?: string;
+    }
   ) => {
     if (!selectedFolderId) return;
     const otherItems = folderItems.filter((it) => it.id !== item.id);
+    const nextCheckOut = extras?.checkOutDate ?? item.checkOutDate;
+    if (item.category === 'accommodation' && nextCheckOut && nextCheckOut <= nextDate) {
+      showToast('La date de départ de l’hébergement doit être postérieure à l’arrivée.');
+      return;
+    }
 
     const brainRes = await fetch('/api/amaro/brain/validate', {
       method: 'POST',
@@ -3791,6 +3922,7 @@ function AmaroPlatform() {
           cityId: item.cityId,
           date: nextDate,
           startTime: nextStartTime,
+          checkOutDate: nextCheckOut,
           durationMinutes: item.durationMinutes,
         },
       }),
@@ -3812,6 +3944,13 @@ function AmaroPlatform() {
         startTime: nextStartTime,
         endTime: String(brainData.computedEndTime || item.endTime),
         notes: nextNotes.slice(0, 580),
+        ...(nextCheckOut !== undefined ? { checkOutDate: nextCheckOut.slice(0, 20) } : {}),
+        ...(extras?.pickupLocation !== undefined
+          ? { pickupLocation: extras.pickupLocation.slice(0, 195) }
+          : {}),
+        ...(extras?.dropoffLocation !== undefined
+          ? { dropoffLocation: extras.dropoffLocation.slice(0, 195) }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       showToast(
@@ -4147,6 +4286,60 @@ function AmaroPlatform() {
       };
     } catch {
       const errMsg = 'Erreur réseau lors de l’envoi de votre demande conciergerie.';
+      showToast(errMsg);
+      return { ok: false, message: errMsg };
+    }
+  };
+
+  // Correction 2 (Zéro impact paiement) : demande de modification avant confirmation/paiement
+  const handleRequestReservationModification = async (payload: {
+    reservationId: string;
+    requestedDate?: string;
+    requestedCheckOutDate?: string;
+    requestedTime?: string;
+    requestedPickupLocation?: string;
+    requestedDropoffLocation?: string;
+    requestedRoomsCount?: number;
+    requestedAlternativeServiceId?: string;
+    requestedAlternativeServiceTitle?: string;
+    reason?: string;
+  }): Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }> => {
+    if (!authUser?.uid) {
+      handleSignIn();
+      return {
+        ok: false,
+        message: 'Connectez-vous pour transmettre votre demande de modification.',
+      };
+    }
+    const folderId = selectedFolderId || (await ensureActiveFolderId());
+    try {
+      const resp = await authorizedFetch('/api/amaro/concierge-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folderId,
+          requestType: 'reservation_modification_request',
+          ...payload,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg =
+          data?.error || 'Impossible d’enregistrer votre demande de modification.';
+        showToast(errMsg);
+        return { ok: false, message: errMsg };
+      }
+      const okMsg =
+        data?.message ||
+        'Demande de modification transmise pour validation (aucun débit ni changement silencieux).';
+      showToast(okMsg);
+      return {
+        ok: true,
+        message: okMsg,
+        whatsappUrl: data?.whatsappUrl || null,
+      };
+    } catch {
+      const errMsg = 'Erreur réseau lors de l’envoi de la demande de modification.';
       showToast(errMsg);
       return { ok: false, message: errMsg };
     }
@@ -5761,6 +5954,27 @@ function AmaroPlatform() {
     }
   };
 
+  const mergedNotifications = useMemo(() => {
+    const byId = new Map<string, NotificationDoc>();
+    for (const n of notifications) byId.set(n.id, n);
+    if (isAdmin) {
+      for (const n of adminInboxNotifications) byId.set(n.id, n);
+    }
+    return Array.from(byId.values());
+  }, [notifications, adminInboxNotifications, isAdmin]);
+  const unreadCount = mergedNotifications.filter((n) => !n.read).length;
+  const isAdminPreviewActive = Boolean(
+    isAdmin &&
+      entryMode === 'country' &&
+      !isCountryOpen(selectedCountryCode, effectiveCountryStates, false)
+  );
+  const adminHiddenCount = isAdmin
+    ? adminExpandedCatalogue.filter((c) => c.status !== 'published').length
+    : 0;
+  const adminToVerifyCount = isAdmin
+    ? adminExpandedCatalogue.filter((c) => c.verificationStatus !== 'verified').length
+    : 0;
+
   // Read-only Shared Itinerary Mode (?share=<shareId>)
   if (sharedFolderToken) {
     return (
@@ -5783,27 +5997,6 @@ function AmaroPlatform() {
       </div>
     );
   }
-
-  const mergedNotifications = useMemo(() => {
-    const byId = new Map<string, NotificationDoc>();
-    for (const n of notifications) byId.set(n.id, n);
-    if (isAdmin) {
-      for (const n of adminInboxNotifications) byId.set(n.id, n);
-    }
-    return Array.from(byId.values());
-  }, [notifications, adminInboxNotifications, isAdmin]);
-  const unreadCount = mergedNotifications.filter((n) => !n.read).length;
-  const isAdminPreviewActive = Boolean(
-    isAdmin &&
-      entryMode === 'country' &&
-      !isCountryOpen(selectedCountryCode, effectiveCountryStates, false)
-  );
-  const adminHiddenCount = isAdmin
-    ? adminExpandedCatalogue.filter((c) => c.status !== 'published').length
-    : 0;
-  const adminToVerifyCount = isAdmin
-    ? adminExpandedCatalogue.filter((c) => c.verificationStatus !== 'verified').length
-    : 0;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF8F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -6318,6 +6511,7 @@ function AmaroPlatform() {
               onApplyAssistantDraft={handleApplyAssistantDraft}
               guestDraft={guestGuidedDraft}
               onUpdateGuestDraft={handleUpdateGuestDraft}
+              onUpdateGuestItem={handleUpdateGuestItem}
               onDeleteGuestItem={handleDeleteGuestItem}
               onSubmitPlannedItems={handleSubmitPlannedItems}
               onOpenExplorer={(cityId, category, itemId, options) => {
@@ -6344,6 +6538,7 @@ function AmaroPlatform() {
               onSharePublicCarnet={handleSharePublicCarnet}
               onRevokePublicCarnet={handleRevokePublicCarnet}
               onRequestConciergeInterpreter={handleRequestConciergeInterpreter}
+              onRequestReservationModification={handleRequestReservationModification}
               onClearOfflineSnapshot={() => {
                 clearOfflineTravelSnapshot(authUser?.uid || lastSignedInUidRef.current);
                 setOfflineSnapshot(null);

@@ -47,10 +47,9 @@ import {
   convertCurrencyIndicative,
 } from '../../lib/offerEngine';
 import {
-  cleanClientSettingValue,
-  isConfiguredSettingValue,
-} from '../../data/amaroGovernanceDefaults';
-import { getBlockingTransportForDate } from '../../lib/scheduleSlotHelper';
+  getBlockingTransportForDate,
+  getDayTimeSlotMatrix,
+} from '../../lib/scheduleSlotHelper';
 import {
   addDaysIso,
   getDefaultStayDates,
@@ -61,6 +60,7 @@ import {
   validateStayDates,
   validateTravelersBreakdown,
 } from '../../lib/formValidation';
+import { ContactAmaroBlock } from './ContactAmaroBlock';
 import { NumericField } from './NumericField';
 
 export const GUEST_GUIDED_DRAFT_KEY = 'amaro_guided_journey_draft_v1';
@@ -193,7 +193,12 @@ interface GuidedStayBuilderProps {
     item: JourneyItemDoc,
     nextDate: string,
     nextStartTime: string,
-    nextNotes: string
+    nextNotes: string,
+    extras?: {
+      checkOutDate?: string;
+      pickupLocation?: string;
+      dropoffLocation?: string;
+    }
   ) => Promise<void>;
   onUpdateFolderDatesOrCity?: (payload: {
     startDate: string;
@@ -320,6 +325,8 @@ function computeRecommendedHotelDeparture(
     routeLabel: transfer.label,
   };
 }
+
+const handledTransportAutoAdvanceNonces = new Set<number>();
 
 export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
   locale,
@@ -472,6 +479,19 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       updateMeta({ currentStep: forcedStepRequest.step });
     }
   }, [forcedStepRequest?.nonce]);
+
+  useEffect(() => {
+    if (
+      lastValidatedStage &&
+      lastValidatedStage.category === 'transport' &&
+      lastValidatedStage.nonce > 0 &&
+      !handledTransportAutoAdvanceNonces.has(lastValidatedStage.nonce)
+    ) {
+      handledTransportAutoAdvanceNonces.add(lastValidatedStage.nonce);
+      setStepGateError('');
+      updateMeta({ currentStep: 2 });
+    }
+  }, [lastValidatedStage?.nonce, lastValidatedStage?.category]);
 
   const skipTopScrollRef = useRef(false);
 
@@ -919,34 +939,48 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     };
   }, [lastValidatedStage, dismissedStageNonce, lodgingCityId, arrivalDate, onOpenExplorer]);
 
-  const folderRefLabel = activeFolder?.id ? ` [Réf. dossier : ${activeFolder.id}]` : '';
-
-  const supportWhatsAppUrl = useMemo(() => {
-    const raw = cleanClientSettingValue(
-      countrySetting?.amaroWhatsappNumber || countrySetting?.supportWhatsappNumber || ''
-    );
-    if (!isConfiguredSettingValue(raw)) return null;
-    const digits = raw.replace(/\D/g, '');
-    if (digits.length < 8) return null;
-    const msg = encodeURIComponent(
-      `Bonjour AMARO, j'ai besoin d'aide pour mon dossier (${activeFolder?.title || country.nameFr}${folderRefLabel}).`
-    );
-    return `https://wa.me/${digits}?text=${msg}`;
-  }, [countrySetting?.amaroWhatsappNumber, countrySetting?.supportWhatsappNumber, activeFolder?.title, country.nameFr, folderRefLabel]);
-
-  const supportEmailHref = useMemo(() => {
-    const raw = cleanClientSettingValue(countrySetting?.legalContact || '');
-    if (!isConfiguredSettingValue(raw) || !raw.includes('@')) return null;
-    return `mailto:${raw}?subject=${encodeURIComponent(`Aide dossier AMARO (${activeFolder?.title || country.nameFr}${folderRefLabel})`)}`;
-  }, [countrySetting?.legalContact, activeFolder?.title, country.nameFr, folderRefLabel]);
-
   // Step 3 inline item edit
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState<string>('');
+  const [editCheckOutDate, setEditCheckOutDate] = useState<string>('');
   const [editTime, setEditTime] = useState<string>('');
+  const [editPickupLocation, setEditPickupLocation] = useState<string>('');
+  const [editDropoffLocation, setEditDropoffLocation] = useState<string>('');
   const [editNotes, setEditNotes] = useState<string>('');
   const [savingEdit, setSavingEdit] = useState<boolean>(false);
   const [submittingBatch, setSubmittingBatch] = useState<boolean>(false);
+
+  const openInlineItemEditor = (it: JourneyItemDoc) => {
+    setEditingItemId(it.id);
+    setEditDate(it.date);
+    setEditCheckOutDate(it.checkOutDate || addDaysIso(it.date, 1));
+    setEditPickupLocation(it.pickupLocation || '');
+    setEditDropoffLocation(it.dropoffLocation || '');
+    setEditNotes(it.notes || '');
+    if (it.category === 'accommodation') {
+      setEditTime(it.startTime || '14:00');
+      return;
+    }
+    const svc = catalogue.find((c) => c.id === it.serviceId);
+    const matrix = getDayTimeSlotMatrix({
+      existingItems: items,
+      excludeItemId: it.id,
+      date: it.date,
+      cityId: it.cityId,
+      category: it.category,
+      durationMinutes: it.durationMinutes,
+      folderStartDate: arrivalDate,
+      folderEndDate: departureDate,
+      arrivalFlightTime: arrivalTime,
+      returnFlightTime: departureTime,
+      openingHours: svc?.openingHours,
+      serviceId: it.serviceId,
+      serviceTitle: it.serviceTitle,
+    });
+    const available = matrix.filter((s) => s.available);
+    const matchesCurrent = available.some((s) => s.startTime === it.startTime);
+    setEditTime(matchesCurrent ? it.startTime : available[0]?.startTime || '');
+  };
 
   // Two separated totals computed from active reservations (if any) + planned envisaged items
   const separatedTotals = useMemo(() => {
@@ -1082,6 +1116,34 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
 
   const renderItemCard = (it: JourneyItemDoc) => {
     const isEditing = editingItemId === it.id;
+    const isItemLocked =
+      isFolderReadOnly || it.stage === 'accepted' || it.stage === 'confirmed';
+    const svcForEdit = isEditing ? catalogue.find((c) => c.id === it.serviceId) : undefined;
+    const editAvailableSlots =
+      isEditing && it.category !== 'accommodation'
+        ? getDayTimeSlotMatrix({
+            existingItems: items,
+            excludeItemId: it.id,
+            date: editDate || it.date,
+            cityId: it.cityId,
+            category: it.category,
+            durationMinutes: it.durationMinutes,
+            folderStartDate: arrivalDate,
+            folderEndDate: departureDate,
+            arrivalFlightTime: arrivalTime,
+            returnFlightTime: departureTime,
+            openingHours: svcForEdit?.openingHours,
+            serviceId: it.serviceId,
+            serviceTitle: it.serviceTitle,
+          }).filter((s) => s.available)
+        : [];
+    const canSaveInlineEdit =
+      !savingEdit &&
+      Boolean(editDate) &&
+      (it.category === 'accommodation'
+        ? Boolean(editCheckOutDate && editCheckOutDate > editDate)
+        : editAvailableSlots.some((s) => s.startTime === editTime));
+
     return (
       <div
         key={it.id}
@@ -1135,7 +1197,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             </p>
           </div>
 
-          {!isFolderReadOnly && (
+          {!isItemLocked && (
             <div className="flex items-center gap-1 shrink-0">
               {onUpdateItem && (
                 <button
@@ -1144,16 +1206,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                     if (isEditing) {
                       setEditingItemId(null);
                     } else {
-                      setEditingItemId(it.id);
-                      setEditDate(it.date);
-                      setEditTime(it.startTime);
-                      setEditNotes(it.notes || '');
+                      openInlineItemEditor(it);
                     }
                   }}
                   className="min-h-[40px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{isEditing ? 'Fermer' : 'Décaler'}</span>
+                  <span className="hidden sm:inline">{isEditing ? 'Fermer' : 'Modifier'}</span>
                 </button>
               )}
               <button
@@ -1168,48 +1227,174 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
           )}
         </div>
 
-        {!isFolderReadOnly && isEditing && onUpdateItem && (
+        {!isItemLocked && isEditing && onUpdateItem && (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!canSaveInlineEdit) return;
               setSavingEdit(true);
               try {
-                await onUpdateItem(it, editDate, editTime, editNotes.trim());
+                await onUpdateItem(
+                  it,
+                  editDate,
+                  it.category === 'accommodation' ? it.startTime || '14:00' : editTime,
+                  editNotes.trim(),
+                  {
+                    ...(it.category === 'accommodation'
+                      ? { checkOutDate: editCheckOutDate }
+                      : {}),
+                    ...(it.category === 'transport'
+                      ? {
+                          pickupLocation: editPickupLocation.trim(),
+                          dropoffLocation: editDropoffLocation.trim(),
+                        }
+                      : {}),
+                  }
+                );
                 setEditingItemId(null);
               } finally {
                 setSavingEdit(false);
               }
             }}
-            className="pt-2.5 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-2 items-end"
+            className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5"
           >
-            <input
-              type="date"
-              value={editDate}
-              onChange={(e) => setEditDate(e.target.value)}
-              required
-              className="min-h-[40px] px-2.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="time"
-              value={editTime}
-              onChange={(e) => setEditTime(e.target.value)}
-              required
-              className="min-h-[40px] px-2.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="text"
-              value={editNotes}
-              onChange={(e) => setEditNotes(e.target.value)}
-              placeholder="Note / précision..."
-              className="min-h-[40px] px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <button
-              type="submit"
-              disabled={savingEdit}
-              className="min-h-[40px] px-3 text-xs font-bold text-white bg-[#0B192C] rounded-lg"
-            >
-              {savingEdit ? 'Enregistrement...' : 'Valider'}
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {it.category === 'accommodation' ? 'Date d’arrivée' : 'Date'}
+                </label>
+                <input
+                  type="date"
+                  min={arrivalDate || minAllowedIso}
+                  max={departureDate || undefined}
+                  value={editDate}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setEditDate(nextDate);
+                    if (it.category === 'accommodation') {
+                      if (!editCheckOutDate || editCheckOutDate <= nextDate) {
+                        setEditCheckOutDate(addDaysIso(nextDate, 1));
+                      }
+                      return;
+                    }
+                    const nextSlots = getDayTimeSlotMatrix({
+                      existingItems: items,
+                      excludeItemId: it.id,
+                      date: nextDate,
+                      cityId: it.cityId,
+                      category: it.category,
+                      durationMinutes: it.durationMinutes,
+                      folderStartDate: arrivalDate,
+                      folderEndDate: departureDate,
+                      arrivalFlightTime: arrivalTime,
+                      returnFlightTime: departureTime,
+                      openingHours: svcForEdit?.openingHours,
+                      serviceId: it.serviceId,
+                      serviceTitle: it.serviceTitle,
+                    }).filter((s) => s.available);
+                    if (!nextSlots.some((s) => s.startTime === editTime)) {
+                      setEditTime(nextSlots[0]?.startTime || '');
+                    }
+                  }}
+                  required
+                  className="w-full min-h-[40px] px-2.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+
+              {it.category === 'accommodation' ? (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Date de départ
+                  </label>
+                  <input
+                    type="date"
+                    min={editDate ? addDaysIso(editDate, 1) : minAllowedIso}
+                    value={editCheckOutDate}
+                    onChange={(e) => setEditCheckOutDate(e.target.value)}
+                    required
+                    className="w-full min-h-[40px] px-2.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Créneau ({editAvailableSlots.length} disponible{editAvailableSlots.length > 1 ? 's' : ''})
+                  </label>
+                  {editAvailableSlots.length > 0 ? (
+                    <select
+                      value={editTime}
+                      onChange={(e) => setEditTime(e.target.value)}
+                      required
+                      className="w-full min-h-[40px] px-2.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    >
+                      {editAvailableSlots.map((slot) => (
+                        <option key={slot.startTime} value={slot.startTime}>
+                          {slot.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 py-2">
+                      Aucun créneau libre ce jour.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Note / précision
+                </label>
+                <input
+                  type="text"
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Note / précision..."
+                  className="w-full min-h-[40px] px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+            </div>
+
+            {it.category === 'transport' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Lieu de prise en charge
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={editPickupLocation}
+                    onChange={(e) => setEditPickupLocation(e.target.value)}
+                    placeholder="Ex : Aéroport FHB Abidjan ou hôtel"
+                    className="w-full min-h-[40px] px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Lieu de dépose / destination
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={editDropoffLocation}
+                    onChange={(e) => setEditDropoffLocation(e.target.value)}
+                    placeholder="Ex : Cocody, Plateau, Grand-Bassam..."
+                    className="w-full min-h-[40px] px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="submit"
+                disabled={!canSaveInlineEdit}
+                className="min-h-[40px] px-3.5 text-xs font-bold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 rounded-lg disabled:opacity-45"
+              >
+                {savingEdit ? 'Enregistrement...' : 'Valider la modification'}
+              </button>
+            </div>
           </form>
         )}
       </div>
@@ -1235,7 +1420,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               <Lock className="w-4 h-4 text-emerald-600" />
               <span>Dossier payé / clôturé — lecture seule</span>
             </span>
-          ) : (
+          ) : currentStep !== 5 ? (
             <button
               type="button"
               onClick={() =>
@@ -1250,7 +1435,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               <Plus className="w-4 h-4" />
               <span>Ajouter une prestation</span>
             </button>
-          )}
+          ) : null}
         </div>
 
         {/* 5-Step Chronological Stepper */}
@@ -1625,12 +1810,12 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Option : Interprète / Traducteur pendant le séjour
+                  Option : Interprète / Traducteur sur place (Côte d’Ivoire)
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {matchingTranslationCount > 0
-                    ? `${matchingTranslationCount} fiche(s) de traduction publiée(s) disponible(s).`
-                    : 'Aucun profil listé pour cette langue — demande sur mesure transmise à la conciergerie AMARO.'}
+                    ? `Pour votre accueil à l’aéroport, vos rendez-vous professionnels ou vos déplacements quotidiens (${matchingTranslationCount} profil(s) disponible(s) dans la langue choisie, règlement sur place).`
+                    : 'Besoin d’un accompagnement bilingue (aéroport, rendez-vous ou visites) ? Aucun profil listé pour cette langue — envoyez une demande sur mesure à la conciergerie AMARO.'}
                 </p>
               </div>
               {!isFolderReadOnly && (
@@ -1890,6 +2075,44 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
          ================================================================= */}
       {currentStep === 2 && (
         <div className="p-5 sm:p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-5">
+          {/* Résumé du transport sélectionné à l'étape 1 + bouton Modifier */}
+          <div className="p-4 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-300">
+                Transport d’arrivée sélectionné
+              </p>
+              {arrivalTransports.length > 0 ? (
+                <>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {arrivalTransports[0].serviceTitle}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 font-mono">
+                    {arrivalTransports[0].date} · {arrivalTransports[0].startTime}
+                    {arrivalTransports[0].pickupLocation || arrivalTransports[0].dropoffLocation
+                      ? ` · ${arrivalTransports[0].pickupLocation || 'Aéroport'} → ${
+                          arrivalTransports[0].dropoffLocation || getCityName(lodgingCityId)
+                        }`
+                      : ''}
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Aucun transfert d’arrivée sélectionné pour le {arrivalDate} ({travelersCount} voyageur{travelersCount > 1 ? 's' : ''}).
+                </p>
+              )}
+            </div>
+            {!isFolderReadOnly && (
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-teal-600 shrink-0"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Modifier</span>
+              </button>
+            )}
+          </div>
+
           <div className="flex items-start gap-3">
             <span className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
               <Building2 className="w-5 h-5" />
@@ -2232,12 +2455,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingItemId(blockingTransport.id);
-                              setEditDate(blockingTransport.date);
-                              setEditTime(blockingTransport.startTime);
-                              setEditNotes(blockingTransport.notes || '');
-                            }}
+                            onClick={() => openInlineItemEditor(blockingTransport)}
                             className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
@@ -2274,10 +2492,10 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
           >
             <div className="space-y-0.5">
               <h4 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Services complémentaires (optionnel)
+                Ajouter d’autres services
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Ajoutez un interprète, des achats artisanaux ou une pause bien-être à votre programme.
+                Complétez votre séjour : interprète / traducteur (rendez-vous ou accompagnement en ville), achats d’artisanat local ou pause bien-être.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -2674,29 +2892,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
               <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
                 Étapes enregistrées dans votre séjour ({sortedItems.length})
               </h4>
-              {!isFolderReadOnly && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenExplorer(lodgingCityId, undefined, undefined, {
-                      date: arrivalDate,
-                      targetStep: 5,
-                      targetDayLabel: 'Étape 5 · Récapitulatif',
-                    })
-                  }
-                  className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Ajouter une prestation</span>
-                </button>
-              )}
             </div>
 
             {sortedItems.length === 0 ? (
               <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center space-y-2">
                 <Compass className="w-6 h-6 text-slate-400 mx-auto" />
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Aucune prestation ajoutée pour l’instant. Utilisez le bouton « Ajouter une prestation » ou revenez aux étapes précédentes.
+                  Aucune prestation ajoutée pour l’instant. Revenez aux étapes précédentes pour compléter votre séjour.
                 </p>
               </div>
             ) : (
@@ -2718,38 +2920,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                   </p>
                 </div>
               </div>
-              {!isFolderReadOnly && (
-                <button
-                  type="button"
-                  onClick={() => setStep(2)}
-                  className="min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  Modifier l’hébergement
-                </button>
-              )}
             </div>
 
             {lodgingItems.length === 0 ? (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
                 <span>
-                  Aucun hébergement sélectionné pour l’instant. Choisissez un hôtel pour activer votre fiche chambre électronique.
+                  Aucun hébergement sélectionné pour l’instant. Revenez à l’étape 2 (Hébergement) pour sélectionner votre établissement.
                 </span>
-                {!isFolderReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenExplorer(lodgingCityId, 'accommodation', undefined, {
-                        date: arrivalDate,
-                        targetStep: 2,
-                        targetDayLabel: `Étape 2 · Hébergement à ${getCityName(lodgingCityId)}`,
-                      })
-                    }
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-600 rounded-xl"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Choisir mon hébergement</span>
-                  </button>
-                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -2831,97 +3008,80 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             )}
           </div>
 
-          {/* Mon Dossier de Voyage, Carnet électronique & Export PDF (Direct 1-Tap Access) */}
-          <div className="p-5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
-            <div className="flex items-start gap-2.5">
-              <FileText className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Votre Dossier de voyage &amp; Carnet électronique
-                </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {isFolderPaid
-                    ? 'Votre dossier est payé : consultez votre carnet souvenir jour par jour ou exportez votre carnet en PDF.'
-                    : 'Le carnet complet et le PDF officiel sont débloqués dès que votre paiement est validé.'}
-                </p>
+          {/* Carnet électronique : affiché UNIQUEMENT après paiement confirmé */}
+          {isFolderPaid && (
+            <div className="p-5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
+              <div className="flex items-start gap-2.5">
+                <FileText className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Votre Dossier de voyage &amp; Carnet électronique
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Votre dossier est payé : consultez votre carnet souvenir jour par jour ou exportez votre carnet en PDF.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isSignedIn) {
+                      onRequireSignIn();
+                      return;
+                    }
+                    onOpenJournalTab?.();
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:border-amber-400 transition-colors"
+                >
+                  <BookOpen className="w-4 h-4 text-amber-600" />
+                  <span>Mon Carnet électronique</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isSignedIn) {
+                      onRequireSignIn();
+                      return;
+                    }
+                    onOpenReservationsTab?.();
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:border-teal-500 transition-colors"
+                >
+                  <Clock className="w-4 h-4 text-teal-600" />
+                  <span>
+                    Mon Dossier complet ({clientReservations.length})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onExportPdf) onExportPdf();
+                    else window.print();
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-[#0B192C] text-white hover:bg-slate-800 transition-colors"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Exporter mon carnet (PDF)</span>
+                </button>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                disabled={!isFolderPaid}
-                onClick={() => {
-                  if (!isSignedIn) {
-                    onRequireSignIn();
-                    return;
-                  }
-                  if (!isFolderPaid) return;
-                  onOpenJournalTab?.();
-                }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:border-amber-400 disabled:opacity-45 transition-colors"
-              >
-                <BookOpen className="w-4 h-4 text-amber-600" />
-                <span>{isFolderPaid ? 'Mon Carnet électronique' : 'Carnet verrouillé avant paiement'}</span>
-              </button>
+          )}
 
+          {!isFolderPaid && isSignedIn && clientReservations.length > 0 && (
+            <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => {
-                  if (!isSignedIn) {
-                    onRequireSignIn();
-                    return;
-                  }
-                  onOpenReservationsTab?.();
-                }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:border-teal-500 transition-colors"
+                onClick={() => onOpenReservationsTab?.()}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white hover:border-teal-500 transition-colors"
               >
                 <Clock className="w-4 h-4 text-teal-600" />
-                <span>
-                  Mon Dossier complet ({clientReservations.length})
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!isFolderPaid}
-                onClick={() => {
-                  if (!isFolderPaid) return;
-                  if (onExportPdf) onExportPdf();
-                  else window.print();
-                }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-[#0B192C] text-white hover:bg-slate-800 disabled:opacity-45 transition-colors"
-              >
-                <Printer className="w-4 h-4" />
-                <span>{isFolderPaid ? 'Exporter mon carnet (PDF)' : 'PDF après paiement'}</span>
+                <span>Suivre mes demandes en cours ({clientReservations.length})</span>
               </button>
             </div>
-
-            {(supportWhatsAppUrl || supportEmailHref) && (
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">
-                  Besoin d’aide ? Contacter AMARO :
-                </span>
-                {toSafeExternalUrl(supportWhatsAppUrl) && (
-                  <a
-                    href={toSafeExternalUrl(supportWhatsAppUrl)!}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[40px] inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold hover:bg-emerald-600"
-                  >
-                    WhatsApp AMARO
-                  </a>
-                )}
-                {supportEmailHref && (
-                  <a
-                    href={supportEmailHref}
-                    className="min-h-[40px] inline-flex items-center px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-semibold text-slate-800 dark:text-slate-100"
-                  >
-                    Écrire par e-mail
-                  </a>
-                )}
-              </div>
-            )}
-          </div>
+          )}
 
           {/* Auth Gate or Real Dossier Fee / Batch Submit */}
           {!isSignedIn ? (
@@ -3069,6 +3229,13 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
           </div>
         </div>
       )}
+
+      <ContactAmaroBlock
+        countrySetting={countrySetting}
+        folderId={activeFolder?.id}
+        folderTitle={activeFolder?.title}
+        countryName={country.nameFr}
+      />
     </section>
   );
 };

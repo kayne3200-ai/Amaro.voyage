@@ -927,7 +927,7 @@ service cloud.firestore {
         && (!('minAdvanceHours' in data) || (data.minAdvanceHours is number && data.minAdvanceHours >= 0 && data.minAdvanceHours <= 720))
         && (!('minBookingAdvanceDays' in data) || (data.minBookingAdvanceDays is number && data.minBookingAdvanceDays >= 0 && data.minBookingAdvanceDays <= 90))
         && (!('maxStayNights' in data) || (data.maxStayNights is number && data.maxStayNights >= 1 && data.maxStayNights <= 365))
-        && (!('maxTravelersPerFolder' in data) || (data.maxTravelersPerFolder is number && data.maxTravelersPerFolder >= 1 && data.maxTravelersPerFolder <= 50))
+        && (!('maxTravelersPerFolder' in data) || (data.maxTravelersPerFolder is number && data.maxTravelersPerFolder >= 1 && data.maxTravelersPerFolder <= 100))
         && (!('ciBudgetMinPerTravelerDayXof' in data) || (data.ciBudgetMinPerTravelerDayXof is number && data.ciBudgetMinPerTravelerDayXof >= 1000 && data.ciBudgetMinPerTravelerDayXof <= 10000000))
         && (!('ciBudgetMaxPerTravelerDayXof' in data) || (data.ciBudgetMaxPerTravelerDayXof is number && data.ciBudgetMaxPerTravelerDayXof >= 1000 && data.ciBudgetMaxPerTravelerDayXof <= 100000000))
         && (!('dossierFeeDeadlineHours' in data) || (data.dossierFeeDeadlineHours is number && data.dossierFeeDeadlineHours >= 1 && data.dossierFeeDeadlineHours <= 336))

@@ -370,7 +370,6 @@ export function ExplorerView({
     () => getDefaultStayDates(1, 1).departureDate
   );
   const [actionTime, setActionTime] = useState<string>('10:00');
-  const [useCustomTime, setUseCustomTime] = useState<boolean>(false);
   const [actionTransportScope, setActionTransportScope] = useState<TransportScope>('single_day');
   const [actionParticipants, setActionParticipants] = useState<number>(2);
   const [actionPickupLocation, setActionPickupLocation] = useState<string>('');
@@ -440,7 +439,10 @@ export function ExplorerView({
           })
         : [];
     const firstAvailOpen = slotMatrixForOpen.find((s) => s.available)?.startTime;
-    const smartTime = prefill?.time || firstAvailOpen || '10:00';
+    const smartTime =
+      (prefill?.time && slotMatrixForOpen.some((s) => s.available && s.startTime === prefill.time)
+        ? prefill.time
+        : firstAvailOpen) || '';
     const inferredScope =
       item.category === 'transport'
         ? prefill?.transportScope ||
@@ -454,7 +456,6 @@ export function ExplorerView({
     setActionDate(nextDate);
     setActionCheckOutDate(nextCheckOut);
     setActionTime(smartTime);
-    setUseCustomTime(false);
     setActionTransportScope(inferredScope);
     setActionParticipants(
       prefill?.participants || Math.min(2, Math.max(1, item.capacity || 2))
@@ -766,6 +767,17 @@ export function ExplorerView({
     () => actionSlotMatrix.filter((s) => s.available),
     [actionSlotMatrix]
   );
+
+  useEffect(() => {
+    if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') return;
+    if (availableTimeSlots.length === 0) {
+      if (actionTime !== '') setActionTime('');
+      return;
+    }
+    if (!availableTimeSlots.some((s) => s.startTime === actionTime)) {
+      setActionTime(availableTimeSlots[0].startTime);
+    }
+  }, [selectedItemForAction, availableTimeSlots, actionTime]);
 
   const actionTimeValidation = useMemo(() => {
     if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') {
@@ -3005,11 +3017,8 @@ export function ExplorerView({
                           serviceId: selectedItemForAction.item.id,
                           serviceTitle: selectedItemForAction.item.title,
                         });
-                        const firstFree = nextMatrix.find((s) => s.available)?.startTime;
-                        if (firstFree) {
-                          setActionTime(firstFree);
-                          setUseCustomTime(false);
-                        }
+                        const firstFree = nextMatrix.find((s) => s.available)?.startTime || '';
+                        setActionTime(firstFree);
                       }
                     }}
                     required
@@ -3057,58 +3066,23 @@ export function ExplorerView({
                 ) : (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Créneau horaire ({availableTimeSlots.length} libre{availableTimeSlots.length > 1 ? 's' : ''})
+                      Créneau horaire ({availableTimeSlots.length} disponible{availableTimeSlots.length > 1 ? 's' : ''})
                     </label>
-                    {!useCustomTime && actionSlotMatrix.length > 0 ? (
+                    {availableTimeSlots.length > 0 ? (
                       <select
-                        value={
-                          availableTimeSlots.some((s) => s.startTime === actionTime)
-                            ? actionTime
-                            : '__custom__'
-                        }
-                        onChange={(e) => {
-                          if (e.target.value === '__custom__') {
-                            setUseCustomTime(true);
-                          } else {
-                            setActionTime(e.target.value);
-                          }
-                        }}
+                        value={actionTime}
+                        onChange={(e) => setActionTime(e.target.value)}
                         className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                       >
-                        {actionSlotMatrix.map((slot) => (
-                          <option
-                            key={slot.startTime}
-                            value={slot.startTime}
-                            disabled={!slot.available}
-                          >
-                            {slot.available
-                              ? slot.label
-                              : `${slot.startTime} — Indisponible (${slot.reason || 'conflit'})`}
+                        {availableTimeSlots.map((slot) => (
+                          <option key={slot.startTime} value={slot.startTime}>
+                            {slot.label}
                           </option>
                         ))}
-                        <option value="__custom__">Horaire personnalisé ({actionTime})</option>
                       </select>
                     ) : (
-                      <div className="space-y-1">
-                        <input
-                          type="time"
-                          value={actionTime}
-                          onChange={(e) => setActionTime(e.target.value)}
-                          required
-                          className="w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
-                        />
-                        {availableTimeSlots.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUseCustomTime(false);
-                              setActionTime(availableTimeSlots[0].startTime);
-                            }}
-                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 underline"
-                          >
-                            Revenir aux créneaux conseillés ({availableTimeSlots.length})
-                          </button>
-                        )}
+                      <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                        Aucun créneau disponible ce jour (créneaux déjà pris, fermeture ou temps de trajet incompatible). Changez de date pour poursuivre.
                       </div>
                     )}
                   </div>
@@ -3589,6 +3563,9 @@ export function ExplorerView({
                     Boolean(transportCoverageConflict) ||
                     Boolean(lodgingRoadAdvisory?.tooFarSameDay) ||
                     !actionTimeValidation.valid ||
+                    (selectedItemForAction.item.category !== 'accommodation' &&
+                      (availableTimeSlots.length === 0 ||
+                        !availableTimeSlots.some((s) => s.startTime === actionTime))) ||
                     shoppingDeliveryMissingAddress
                   }
                   className="min-h-[44px] px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl"

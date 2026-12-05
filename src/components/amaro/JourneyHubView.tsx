@@ -77,7 +77,11 @@ import {
   PROVIDER_COMMISSION_LABEL,
 } from '../../lib/offerEngine';
 import { compressReceiptImageToDataUrl } from '../../lib/imageUploadHelper';
-import { stripPiiForPublicCarnet } from '../../lib/scheduleSlotHelper';
+import {
+  getDayTimeSlotMatrix,
+  stripPiiForPublicCarnet,
+} from '../../lib/scheduleSlotHelper';
+import { ContactAmaroBlock } from './ContactAmaroBlock';
 import { IdentityVerificationModal } from './IdentityVerificationModal';
 import type { LegalDocKey } from './LegalAndCharterModal';
 import type { OfflineTravelSnapshot } from '../../lib/offlineTravelVault';
@@ -188,7 +192,12 @@ interface JourneyHubViewProps {
     item: JourneyItemDoc,
     nextDate: string,
     nextStartTime: string,
-    nextNotes: string
+    nextNotes: string,
+    extras?: {
+      checkOutDate?: string;
+      pickupLocation?: string;
+      dropoffLocation?: string;
+    }
   ) => Promise<void>;
   onDeleteJourneyItem: (itemId: string) => Promise<void>;
   journalEntries: JournalEntryDoc[];
@@ -299,6 +308,17 @@ interface JourneyHubViewProps {
       returnFlightTime?: string;
     }
   ) => Promise<void>;
+  onUpdateGuestItem?: (
+    item: JourneyItemDoc,
+    nextDate: string,
+    nextStartTime: string,
+    nextNotes: string,
+    extras?: {
+      checkOutDate?: string;
+      pickupLocation?: string;
+      dropoffLocation?: string;
+    }
+  ) => Promise<void>;
   onDeleteGuestItem: (itemId: string) => Promise<void>;
   onSubmitPlannedItems?: (items: JourneyItemDoc[]) => Promise<void>;
   offlineSnapshot?: OfflineTravelSnapshot | null;
@@ -324,6 +344,18 @@ interface JourneyHubViewProps {
     cityId?: string;
     reason?: string;
     reservationId?: string;
+  }) => Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }>;
+  onRequestReservationModification?: (payload: {
+    reservationId: string;
+    requestedDate?: string;
+    requestedCheckOutDate?: string;
+    requestedTime?: string;
+    requestedPickupLocation?: string;
+    requestedDropoffLocation?: string;
+    requestedRoomsCount?: number;
+    requestedAlternativeServiceId?: string;
+    requestedAlternativeServiceTitle?: string;
+    reason?: string;
   }) => Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }>;
 }
 
@@ -419,6 +451,7 @@ export function JourneyHubView({
   guestDraft,
   onUpdateGuestDraft,
   onUpdateFolderDatesOrCity,
+  onUpdateGuestItem,
   onDeleteGuestItem,
   onSubmitPlannedItems,
   offlineSnapshot = null,
@@ -432,6 +465,7 @@ export function JourneyHubView({
   onSharePublicCarnet,
   onRevokePublicCarnet,
   onRequestConciergeInterpreter,
+  onRequestReservationModification,
 }: JourneyHubViewProps) {
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
 
@@ -480,14 +514,16 @@ export function JourneyHubView({
   useEffect(() => {
     if (isCompletedLocked && subTab !== 'journal') {
       setSubTab('journal');
+    } else if (!hasPaidBalance && !isCompletedLocked && subTab === 'journal') {
+      setSubTab('agenda');
     }
-  }, [isCompletedLocked, subTab]);
+  }, [isCompletedLocked, hasPaidBalance, subTab]);
 
   useEffect(() => {
-    if (forceJournalSubTabNonce > 0) {
+    if (forceJournalSubTabNonce > 0 && (hasPaidBalance || isCompletedLocked)) {
       setSubTab('journal');
     }
-  }, [forceJournalSubTabNonce]);
+  }, [forceJournalSubTabNonce, hasPaidBalance, isCompletedLocked]);
   useEffect(() => {
     if (forceAgendaSubTabNonce > 0 && !isCompletedLocked) {
       setSubTab('agenda');
@@ -1883,14 +1919,25 @@ export function JourneyHubView({
       };
     }
 
+    if (hasPaidBalance || isCompletedLocked) {
+      return {
+        stepLabel: 'Séjour confirmé',
+        title: 'Tout est prêt pour votre voyage',
+        subtitle:
+          'Retrouvez vos reçus officiels et votre carnet de voyage accessible même sans connexion.',
+        buttonLabel: subTab !== 'journal' ? 'Ouvrir carnet & reçus' : undefined,
+        tone: 'ready' as const,
+        onAction: () => setSubTab('journal'),
+      };
+    }
+
     return {
-      stepLabel: 'Séjour confirmé',
-      title: 'Tout est prêt pour votre voyage',
-      subtitle:
-        'Retrouvez vos reçus officiels et votre carnet de voyage accessible même sans connexion.',
-      buttonLabel: subTab !== 'journal' ? 'Ouvrir carnet & reçus' : undefined,
-      tone: 'ready' as const,
-      onAction: () => setSubTab('journal'),
+      stepLabel: 'Dossier suivi',
+      title: 'Suivez vos réservations',
+      subtitle: 'Consultez l’avancement et les notifications de votre dossier.',
+      buttonLabel: subTab !== 'reservations' ? 'Voir mes réservations' : undefined,
+      tone: 'waiting' as const,
+      onAction: () => setSubTab('reservations'),
     };
   }, [
     activeFolder?.primaryCityId,
@@ -1949,6 +1996,7 @@ export function JourneyHubView({
           onOpenExplorer={(cityId, category, serviceId, options) =>
             onOpenExplorer?.(cityId, category, serviceId, options)
           }
+          onUpdateItem={onUpdateGuestItem}
           onDeleteItem={onDeleteGuestItem}
           onExportPdf={() => window.print()}
           onRequestConciergeInterpreter={onRequestConciergeInterpreter}
@@ -2073,23 +2121,24 @@ export function JourneyHubView({
                 )}
               </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={subTab === 'journal'}
-                onClick={() => setSubTab('journal')}
-                className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 transition-colors ${
-                  subTab === 'journal'
-                    ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
-                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                }`}
-              >
-                {hasPaidBalance ? <BookOpen className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-                <span>
-                  3. Carnet &amp; Reçus ({logbookSummary.progressPct} %)
-                  {!hasPaidBalance ? ' · Après paiement' : ''}
-                </span>
-              </button>
+              {(hasPaidBalance || isCompletedLocked) && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'journal'}
+                  onClick={() => setSubTab('journal')}
+                  className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 transition-colors ${
+                    subTab === 'journal'
+                      ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4" />
+                  <span>
+                    3. Carnet &amp; Reçus ({logbookSummary.progressPct} %)
+                  </span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="p-4 sm:p-5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3">
@@ -2117,7 +2166,7 @@ export function JourneyHubView({
                     className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-teal-700 text-white"
                   >
                     <Share2 className="w-4 h-4" />
-                    <span>Partager</span>
+                    <span>Partager mon carnet</span>
                   </button>
                 )}
                 {cleanAmaroWhatsapp.length >= 8 && (
@@ -2322,27 +2371,19 @@ export function JourneyHubView({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {activeFolder && (
               <>
-                <button
-                  type="button"
-                  disabled={!hasPaidBalance && !isCompletedLocked}
-                  onClick={() => {
-                    if (!hasPaidBalance && !isCompletedLocked) return;
-                    setSubTab('journal');
-                    setShowOptionsDrawer(false);
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 disabled:opacity-50"
-                >
-                  {hasPaidBalance || isCompletedLocked ? (
+                {(hasPaidBalance || isCompletedLocked) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubTab('journal');
+                      setShowOptionsDrawer(false);
+                    }}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                  >
                     <BookOpen className="w-3.5 h-3.5" />
-                  ) : (
-                    <Lock className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {hasPaidBalance || isCompletedLocked
-                      ? `Carnet souvenir (${logbookSummary.progressPct} %)`
-                      : 'Carnet souvenir (Après paiement)'}
-                  </span>
-                </button>
+                    <span>Carnet souvenir ({logbookSummary.progressPct} %)</span>
+                  </button>
+                )}
 
                 {!isCompletedLocked && (
                   <>
@@ -2373,15 +2414,16 @@ export function JourneyHubView({
                   </>
                 )}
 
-                <button
-                  type="button"
-                  disabled={!hasPaidBalance}
-                  onClick={() => window.print()}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-teal-700 text-white disabled:opacity-45"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>{hasPaidBalance ? 'Exporter PDF' : 'PDF après paiement'}</span>
-                </button>
+                {hasPaidBalance && (
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-teal-700 text-white"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Exporter PDF</span>
+                  </button>
+                )}
               </>
             )}
 
@@ -4555,28 +4597,87 @@ export function JourneyHubView({
                                       max={activeFolder?.endDate}
                                       value={stepEditDate}
                                       onChange={(e) => {
-                                        setStepEditDate(e.target.value);
+                                        const nextD = e.target.value;
+                                        setStepEditDate(nextD);
                                         setStepEditError('');
+                                        if (it.category !== 'accommodation') {
+                                          const svcEdit = catalogue.find((c) => c.id === it.serviceId);
+                                          const nextSlots = getDayTimeSlotMatrix({
+                                            existingItems: folderItems,
+                                            excludeItemId: it.id,
+                                            date: nextD,
+                                            cityId: it.cityId,
+                                            category: it.category,
+                                            durationMinutes: it.durationMinutes,
+                                            folderStartDate: activeFolder?.startDate,
+                                            folderEndDate: activeFolder?.endDate,
+                                            arrivalFlightTime: activeFolder?.arrivalFlightTime,
+                                            returnFlightTime: activeFolder?.returnFlightTime,
+                                            openingHours: svcEdit?.openingHours,
+                                            serviceId: it.serviceId,
+                                            serviceTitle: it.serviceTitle,
+                                          }).filter((s) => s.available);
+                                          setStepEditTime(nextSlots[0]?.startTime || '');
+                                        }
                                       }}
                                       required
                                       className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                                     />
                                   </div>
-                                  <div>
-                                    <label className="block text-xs font-medium mb-1">
-                                      Nouvel horaire
-                                    </label>
-                                    <input
-                                      type="time"
-                                      value={stepEditTime}
-                                      onChange={(e) => {
-                                        setStepEditTime(e.target.value);
-                                        setStepEditError('');
-                                      }}
-                                      required
-                                      className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                                    />
-                                  </div>
+                                  {it.category === 'accommodation' ? (
+                                    <div className="text-xs text-slate-600 dark:text-slate-400 py-2">
+                                      Check-in 14:00 (standard hôtelier)
+                                    </div>
+                                  ) : (() => {
+                                    const svcEdit = catalogue.find((c) => c.id === it.serviceId);
+                                    const stepSlots = getDayTimeSlotMatrix({
+                                      existingItems: folderItems,
+                                      excludeItemId: it.id,
+                                      date: stepEditDate || it.date,
+                                      cityId: it.cityId,
+                                      category: it.category,
+                                      durationMinutes: it.durationMinutes,
+                                      folderStartDate: activeFolder?.startDate,
+                                      folderEndDate: activeFolder?.endDate,
+                                      arrivalFlightTime: activeFolder?.arrivalFlightTime,
+                                      returnFlightTime: activeFolder?.returnFlightTime,
+                                      openingHours: svcEdit?.openingHours,
+                                      serviceId: it.serviceId,
+                                      serviceTitle: it.serviceTitle,
+                                    }).filter((s) => s.available);
+                                    return (
+                                      <div>
+                                        <label className="block text-xs font-medium mb-1">
+                                          Créneau disponible ({stepSlots.length})
+                                        </label>
+                                        {stepSlots.length > 0 ? (
+                                          <select
+                                            value={
+                                              stepSlots.some((s) => s.startTime === stepEditTime)
+                                                ? stepEditTime
+                                                : stepSlots[0].startTime
+                                            }
+                                            onChange={(e) => {
+                                              setStepEditTime(e.target.value);
+                                              setStepEditError('');
+                                            }}
+                                            required
+                                            className="w-full min-h-[44px] px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                          >
+                                            {stepSlots.map((slot) => (
+                                              <option key={slot.startTime} value={slot.startTime}>
+                                                {slot.label}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        ) : (
+                                          <p className="text-xs text-rose-600 dark:text-rose-400 py-2">
+                                            Aucun créneau libre ce jour.
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                   <div>
                                     <label className="block text-xs font-medium mb-1">
                                       Option / note
@@ -4594,8 +4695,26 @@ export function JourneyHubView({
                                   </div>
                                   <button
                                     type="submit"
-                                    disabled={savingStepEdit}
-                                    className="min-h-[44px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-teal-500 dark:text-slate-950 rounded-lg"
+                                    disabled={
+                                      savingStepEdit ||
+                                      (it.category !== 'accommodation' &&
+                                        !getDayTimeSlotMatrix({
+                                          existingItems: folderItems,
+                                          excludeItemId: it.id,
+                                          date: stepEditDate || it.date,
+                                          cityId: it.cityId,
+                                          category: it.category,
+                                          durationMinutes: it.durationMinutes,
+                                          folderStartDate: activeFolder?.startDate,
+                                          folderEndDate: activeFolder?.endDate,
+                                          arrivalFlightTime: activeFolder?.arrivalFlightTime,
+                                          returnFlightTime: activeFolder?.returnFlightTime,
+                                          openingHours: catalogue.find((c) => c.id === it.serviceId)?.openingHours,
+                                          serviceId: it.serviceId,
+                                          serviceTitle: it.serviceTitle,
+                                        }).some((s) => s.available && s.startTime === stepEditTime))
+                                    }
+                                    className="min-h-[44px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0B192C] dark:bg-teal-500 dark:text-slate-950 rounded-lg disabled:opacity-45"
                                   >
                                     {savingStepEdit ? 'Vérification...' : 'Revalider l’étape'}
                                   </button>
@@ -4616,30 +4735,8 @@ export function JourneyHubView({
 
       {/* =====================================================================
           SUB-TAB 2: CARNET DE VOYAGE ÉLECTRONIQUE & EXPORT PDF SOUVENIR
+          (Strictement réservé aux dossiers payés ou terminés)
          ===================================================================== */}
-      {activeFolder && subTab === 'journal' && !hasPaidBalance && !isCompletedLocked && (
-        <section className="no-print p-6 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 rounded-2xl space-y-3">
-          <div className="flex items-start gap-2.5 text-amber-900 dark:text-amber-300">
-            <Lock className="w-5 h-5 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h2 className="font-display text-lg font-bold">
-                Carnet de voyage complet disponible après règlement du dossier
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Votre carnet électronique, vos bons de confirmation et l’export PDF sont débloqués automatiquement dès que votre paiement de dossier est confirmé.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSubTab('reservations')}
-            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-xl bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950"
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>Voir mes réservations &amp; paiements</span>
-          </button>
-        </section>
-      )}
 
       {activeFolder && subTab === 'journal' && (hasPaidBalance || isCompletedLocked) && (
         <div className="space-y-6 print-souvenir-sheet">
@@ -5414,6 +5511,13 @@ export function JourneyHubView({
               </section>
             );
           })()}
+          <ContactAmaroBlock
+            countrySetting={countrySetting}
+            folderId={activeFolder.id}
+            folderTitle={activeFolder.title}
+            countryName={currentCountry.nameFr}
+            className="no-print"
+          />
         </div>
       )}
 
@@ -5425,7 +5529,11 @@ export function JourneyHubView({
           <JourneyReservationsPanel
             activeFolderExists={Boolean(activeFolder)}
             activeFolderStatus={activeFolder.status}
+            activeFolderStartDate={activeFolder.startDate}
             activeFolderEndDate={activeFolder.endDate}
+            activeFolderArrivalTime={activeFolder.arrivalFlightTime}
+            activeFolderReturnTime={activeFolder.returnFlightTime}
+            folderItems={folderItems}
           folderReservations={folderReservations}
           dossierGlobalConfirmation={dossierGlobalConfirmation}
           catalogue={catalogue}
@@ -5452,6 +5560,7 @@ export function JourneyHubView({
           onClientCancelReservation={onClientCancelReservation}
           onRequestAlternativeItem={onRequestAlternativeItem}
           onClientUpdateReservationOffers={onClientUpdateReservationOffers}
+          onRequestReservationModification={onRequestReservationModification}
           onSubmitTravelerReview={onSubmitTravelerReview}
           onSendProviderThankYou={onSendProviderThankYou}
           onOpenElectronicReceipt={handleOpenElectronicReceipt}
@@ -5522,6 +5631,12 @@ export function JourneyHubView({
               : undefined
           }
           onNotify={onNotify}
+        />
+        <ContactAmaroBlock
+          countrySetting={countrySetting}
+          folderId={activeFolder.id}
+          folderTitle={activeFolder.title}
+          countryName={currentCountry.nameFr}
         />
         </div>
       )}

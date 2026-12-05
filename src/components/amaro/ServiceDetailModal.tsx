@@ -35,7 +35,6 @@ import type {
 import {
   checkDayGeographicCompatibility,
   checkTransportCoverageConflict,
-  computeSmartSlotTime,
   getDayTimeSlotMatrix,
   inferTransportScope,
   validateCandidateSlotTime,
@@ -170,7 +169,6 @@ export function ServiceDetailModal({
     addDaysIso(defaultDate, 1)
   );
   const [prefillTime, setPrefillTime] = useState<string>('14:00');
-  const [useCustomPrefillTime, setUseCustomPrefillTime] = useState<boolean>(false);
   const [transportScope, setTransportScope] = useState<TransportScope>('single_day');
   const [participants, setParticipants] = useState<number>(2);
   const [pickupLocation, setPickupLocation] = useState<string>('');
@@ -225,6 +223,17 @@ export function ServiceDetailModal({
     () => slotMatrix.filter((s) => s.available),
     [slotMatrix]
   );
+
+  useEffect(() => {
+    if (!item || item.category === 'accommodation') return;
+    if (availableSlots.length === 0) {
+      if (prefillTime !== '') setPrefillTime('');
+      return;
+    }
+    if (!availableSlots.some((s) => s.startTime === prefillTime)) {
+      setPrefillTime(availableSlots[0].startTime);
+    }
+  }, [item, availableSlots, prefillTime]);
 
   const timeValidation = useMemo(() => {
     if (!item || item.category === 'accommodation') {
@@ -335,7 +344,6 @@ export function ServiceDetailModal({
     setDriverFilter('all');
     setRestaurantBookingType('table_simple');
     setFixedMenuPrice(15000);
-    setUseCustomPrefillTime(false);
     setShoppingDeliveryMode('retrait_boutique');
     setShoppingAddress('');
     setTransportScope(
@@ -362,10 +370,7 @@ export function ServiceDetailModal({
       serviceTitle: item.title,
     });
     const firstValidSlot = initialMatrix.find((s) => s.available);
-    setPrefillTime(
-      firstValidSlot?.startTime ||
-        computeSmartSlotTime(plannedItems, initialDate, item.category, item.durationMinutes, item.cityId)
-    );
+    setPrefillTime(firstValidSlot?.startTime || '');
     if (resolvedOffers.length > 0) {
       setQuantitiesByOfferId({ [resolvedOffers[0].id]: 1 });
     } else {
@@ -556,6 +561,8 @@ export function ServiceDetailModal({
     !transportConflict &&
     geoCompat.compatible &&
     timeValidation.valid &&
+    (item.category === 'accommodation' ||
+      (availableSlots.length > 0 && availableSlots.some((s) => s.startTime === prefillTime))) &&
     !dateValidationError &&
     !pickupLocationError &&
     !dropoffLocationError &&
@@ -1165,16 +1172,7 @@ export function ServiceDetailModal({
                           serviceTitle: item.title,
                         });
                         const nextFirstValid = nextMatrix.find((s) => s.available);
-                        setPrefillTime(
-                          nextFirstValid?.startTime ||
-                            computeSmartSlotTime(
-                              plannedItems,
-                              next,
-                              item.category,
-                              item.durationMinutes,
-                              item.cityId
-                            )
-                        );
+                        setPrefillTime(nextFirstValid?.startTime || '');
                       }
                     }}
                     className={`w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border rounded-lg ${
@@ -1202,57 +1200,23 @@ export function ServiceDetailModal({
                 ) : (
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                      Créneau horaire
+                      Créneau horaire ({availableSlots.length} disponible{availableSlots.length > 1 ? 's' : ''})
                     </label>
-                    {!useCustomPrefillTime && slotMatrix.length > 0 ? (
+                    {availableSlots.length > 0 ? (
                       <select
-                        value={
-                          availableSlots.some((s) => s.startTime === prefillTime)
-                            ? prefillTime
-                            : '__custom__'
-                        }
-                        onChange={(e) => {
-                          if (e.target.value === '__custom__') {
-                            setUseCustomPrefillTime(true);
-                          } else {
-                            setPrefillTime(e.target.value);
-                          }
-                        }}
+                        value={prefillTime}
+                        onChange={(e) => setPrefillTime(e.target.value)}
                         className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                       >
-                        {slotMatrix.map((slot) => (
-                          <option
-                            key={slot.startTime}
-                            value={slot.startTime}
-                            disabled={!slot.available}
-                          >
-                            {slot.available
-                              ? slot.label
-                              : `${slot.startTime} → ${slot.endTime} · Indisponible (${slot.reason || 'conflit'})`}
+                        {availableSlots.map((slot) => (
+                          <option key={slot.startTime} value={slot.startTime}>
+                            {slot.label}
                           </option>
                         ))}
-                        <option value="__custom__">Horaire personnalisé ({prefillTime})</option>
                       </select>
                     ) : (
-                      <div className="space-y-1">
-                        <input
-                          type="time"
-                          value={prefillTime}
-                          onChange={(e) => setPrefillTime(e.target.value)}
-                          className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                        />
-                        {availableSlots.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUseCustomPrefillTime(false);
-                              setPrefillTime(availableSlots[0].startTime);
-                            }}
-                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 underline"
-                          >
-                            Revenir aux créneaux conseillés ({availableSlots.length})
-                          </button>
-                        )}
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+                        Aucun créneau disponible pour ce jour (horaires complets, déjà réservés ou incompatibles avec vos trajets). Changez de date.
                       </div>
                     )}
                   </div>

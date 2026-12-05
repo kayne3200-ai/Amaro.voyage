@@ -20,6 +20,7 @@ import type {
   CatalogueItem,
   CurrencyCode,
   IdentityVerificationDoc,
+  JourneyItemDoc,
   NotificationDispatchDoc,
   NotificationDoc,
   ProviderOfferDoc,
@@ -35,8 +36,9 @@ import {
   parseSelectedOffersJson,
   resolveServiceOffers,
 } from '../../lib/offerEngine';
+import { getDayTimeSlotMatrix } from '../../lib/scheduleSlotHelper';
 import { compressReceiptImageToDataUrl } from '../../lib/imageUploadHelper';
-import { toSafeExternalUrl } from '../../lib/formValidation';
+import { addDaysIso, getTodayIso, toSafeExternalUrl } from '../../lib/formValidation';
 import { IDENTITY_STATUS_META } from './IdentityVerificationModal';
 import { NumericField } from './NumericField';
 
@@ -73,7 +75,11 @@ interface JourneyReservationsPanelProps {
   loadingReceiptId: string | null;
   travelerReviews: TravelerReviewDoc[];
   activeFolderStatus?: string;
+  activeFolderStartDate?: string;
   activeFolderEndDate?: string;
+  activeFolderArrivalTime?: string;
+  activeFolderReturnTime?: string;
+  folderItems?: JourneyItemDoc[];
   gatewayStatus?: OnlinePaymentGatewayClientStatus | null;
   onStartOnlineReservationCheckout?: (res: ReservationDoc) => Promise<void>;
   onlineCheckoutBusyId?: string | null;
@@ -109,6 +115,18 @@ interface JourneyReservationsPanelProps {
       selectedOffers: Array<{ offerId: string; quantity: number }>;
     }
   ) => Promise<void>;
+  onRequestReservationModification?: (payload: {
+    reservationId: string;
+    requestedDate?: string;
+    requestedCheckOutDate?: string;
+    requestedTime?: string;
+    requestedPickupLocation?: string;
+    requestedDropoffLocation?: string;
+    requestedRoomsCount?: number;
+    requestedAlternativeServiceId?: string;
+    requestedAlternativeServiceTitle?: string;
+    reason?: string;
+  }) => Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }>;
   onSubmitTravelerReview?: (payload: {
     reservation: ReservationDoc;
     rating: number;
@@ -189,7 +207,11 @@ export function JourneyReservationsPanel({
   loadingReceiptId,
   travelerReviews,
   activeFolderStatus,
+  activeFolderStartDate,
   activeFolderEndDate,
+  activeFolderArrivalTime,
+  activeFolderReturnTime,
+  folderItems = [],
   gatewayStatus = null,
   onStartOnlineReservationCheckout,
   onlineCheckoutBusyId = null,
@@ -202,6 +224,7 @@ export function JourneyReservationsPanel({
   onClientCancelReservation,
   onRequestAlternativeItem,
   onClientUpdateReservationOffers,
+  onRequestReservationModification,
   onSubmitTravelerReview,
   onSendProviderThankYou,
   onOpenElectronicReceipt,
@@ -236,6 +259,19 @@ export function JourneyReservationsPanel({
   const [editOfferParticipants, setEditOfferParticipants] = useState<number>(2);
   const [editOfferCheckOutDate, setEditOfferCheckOutDate] = useState<string>('');
   const [savingOfferEdit, setSavingOfferEdit] = useState<boolean>(false);
+  const [editingModReqResId, setEditingModReqResId] = useState<string | null>(null);
+  const [modReqDate, setModReqDate] = useState<string>('');
+  const [modReqCheckOutDate, setModReqCheckOutDate] = useState<string>('');
+  const [modReqTime, setModReqTime] = useState<string>('');
+  const [modReqPickup, setModReqPickup] = useState<string>('');
+  const [modReqDropoff, setModReqDropoff] = useState<string>('');
+  const [modReqRoomsCount, setModReqRoomsCount] = useState<number>(1);
+  const [modReqAltServiceId, setModReqAltServiceId] = useState<string>('');
+  const [modReqReason, setModReqReason] = useState<string>('');
+  const [modReqBusyId, setModReqBusyId] = useState<string | null>(null);
+  const [modReqFeedbackByRes, setModReqFeedbackByRes] = useState<
+    Record<string, { ok: boolean; message: string; whatsappUrl?: string | null }>
+  >({});
   const [reviewRatingByRes, setReviewRatingByRes] = useState<Record<string, number>>({});
   const [reviewTextByRes, setReviewTextByRes] = useState<Record<string, string>>({});
   const [thankYouTextByRes, setThankYouTextByRes] = useState<Record<string, string>>({});
@@ -248,6 +284,31 @@ export function JourneyReservationsPanel({
   const [interpreterChangeFeedbackByRes, setInterpreterChangeFeedbackByRes] = useState<
     Record<string, { ok: boolean; message: string; whatsappUrl?: string | null }>
   >({});
+
+  const buildAvailableSlotsForRes = (res: ReservationDoc, targetDate: string) => {
+    const svc = catalogue.find((c) => c.id === res.serviceId);
+    const matchingFolderItem = folderItems.find(
+      (it) =>
+        it.serviceId === res.serviceId &&
+        it.date === res.scheduledDate &&
+        it.startTime === res.scheduledTime
+    );
+    return getDayTimeSlotMatrix({
+      existingItems: folderItems,
+      excludeItemId: matchingFolderItem?.id,
+      date: targetDate,
+      cityId: res.cityId,
+      category: res.category,
+      durationMinutes: matchingFolderItem?.durationMinutes || svc?.durationMinutes || 60,
+      folderStartDate: activeFolderStartDate,
+      folderEndDate: activeFolderEndDate,
+      arrivalFlightTime: activeFolderArrivalTime,
+      returnFlightTime: activeFolderReturnTime,
+      openingHours: svc?.openingHours,
+      serviceId: res.serviceId,
+      serviceTitle: res.serviceTitle,
+    }).filter((s) => s.available);
+  };
 
   if (!activeFolderExists) return null;
 
@@ -1204,7 +1265,7 @@ export function JourneyReservationsPanel({
                     )}
 
                     {onClientUpdateReservationOffers &&
-                      !['confirmed', 'cancelled', 'refunded', 'rejected'].includes(res.status) &&
+                      res.status === 'pending_provider' &&
                       res.paymentStatus !== 'succeeded' && (
                         <button
                           type="button"
@@ -1228,6 +1289,7 @@ export function JourneyReservationsPanel({
                             setEditOfferParticipants(res.participants || 2);
                             setEditOfferCheckOutDate(res.checkOutDate || '');
                             setEditingOffersResId(res.id);
+                            setEditingModReqResId(null);
                           }}
                           className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-xl"
                         >
@@ -1236,6 +1298,54 @@ export function JourneyReservationsPanel({
                             {editingOffersResId === res.id
                               ? 'Fermer l’édition'
                               : 'Modifier offres / quantités'}
+                          </span>
+                        </button>
+                      )}
+
+                    {onRequestReservationModification &&
+                      !['confirmed', 'cancelled', 'refunded', 'rejected'].includes(res.status) &&
+                      res.paymentStatus !== 'succeeded' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingModReqResId === res.id) {
+                              setEditingModReqResId(null);
+                              return;
+                            }
+                            setEditingOffersResId(null);
+                            setEditingModReqResId(res.id);
+                            setModReqDate(res.scheduledDate);
+                            setModReqCheckOutDate(
+                              res.checkOutDate || addDaysIso(res.scheduledDate, 1)
+                            );
+                            const initialSlots = buildAvailableSlotsForRes(res, res.scheduledDate);
+                            const keepCurrentTime = initialSlots.some(
+                              (s) => s.startTime === res.scheduledTime
+                            );
+                            setModReqTime(
+                              res.category === 'accommodation'
+                                ? res.scheduledTime || '14:00'
+                                : keepCurrentTime
+                                ? res.scheduledTime
+                                : initialSlots[0]?.startTime || ''
+                            );
+                            setModReqPickup(res.pickupLocation || '');
+                            setModReqDropoff(res.dropoffLocation || '');
+                            setModReqRoomsCount(
+                              Math.max(1, parseSelectedOffersJson(res.selectedOffersJson)[0]?.quantity || 1)
+                            );
+                            setModReqAltServiceId('');
+                            setModReqReason('');
+                          }}
+                          className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#0B192C] dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>
+                            {editingModReqResId === res.id
+                              ? 'Fermer la modification'
+                              : res.status === 'accepted' || res.status === 'awaiting_payment'
+                              ? 'Demander une modification'
+                              : 'Modifier dates / trajet / prestataire'}
                           </span>
                         </button>
                       )}
@@ -1356,6 +1466,299 @@ export function JourneyReservationsPanel({
                           className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold"
                         >
                           Contacter AMARO sur WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {editingModReqResId === res.id &&
+                    onRequestReservationModification &&
+                    (() => {
+                      const availableSlotsForMod =
+                        res.category === 'accommodation'
+                          ? []
+                          : buildAvailableSlotsForRes(res, modReqDate || res.scheduledDate);
+                      const alternativeCandidates = catalogue.filter(
+                        (c) =>
+                          c.category === res.category &&
+                          (c.countryCode || 'CI') === 'CI' &&
+                          c.status === 'published' &&
+                          c.id !== res.serviceId
+                      );
+                      const isAcceptedStatus =
+                        res.status === 'accepted' || res.status === 'awaiting_payment';
+                      const canSubmitModReq =
+                        modReqBusyId !== res.id &&
+                        Boolean(modReqDate) &&
+                        (res.category === 'accommodation'
+                          ? Boolean(modReqCheckOutDate && modReqCheckOutDate > modReqDate)
+                          : availableSlotsForMod.some((s) => s.startTime === modReqTime));
+
+                      return (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!canSubmitModReq) return;
+                            setModReqBusyId(res.id);
+                            try {
+                              const chosenAlt = alternativeCandidates.find(
+                                (c) => c.id === modReqAltServiceId
+                              );
+                              const resp = await onRequestReservationModification({
+                                reservationId: res.id,
+                                requestedDate: modReqDate,
+                                ...(res.category === 'accommodation'
+                                  ? {
+                                      requestedCheckOutDate: modReqCheckOutDate,
+                                      requestedRoomsCount: modReqRoomsCount,
+                                    }
+                                  : {
+                                      requestedTime: modReqTime,
+                                    }),
+                                ...(res.category === 'transport'
+                                  ? {
+                                      requestedPickupLocation: modReqPickup.trim(),
+                                      requestedDropoffLocation: modReqDropoff.trim(),
+                                    }
+                                  : {}),
+                                ...(chosenAlt
+                                  ? {
+                                      requestedAlternativeServiceId: chosenAlt.id,
+                                      requestedAlternativeServiceTitle: chosenAlt.title,
+                                    }
+                                  : {}),
+                                reason: modReqReason.trim(),
+                              });
+                              setModReqFeedbackByRes((prev) => ({
+                                ...prev,
+                                [res.id]: {
+                                  ok: resp.ok,
+                                  message:
+                                    resp.message ||
+                                    (resp.ok
+                                      ? 'Demande de modification transmise.'
+                                      : 'Impossible d’enregistrer la demande.'),
+                                  whatsappUrl: resp.whatsappUrl,
+                                },
+                              }));
+                              if (resp.ok) {
+                                setEditingModReqResId(null);
+                              }
+                            } finally {
+                              setModReqBusyId(null);
+                            }
+                          }}
+                          className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-3 text-xs"
+                        >
+                          <div className="space-y-1">
+                            <p className="font-bold text-slate-900 dark:text-white">
+                              {isAcceptedStatus
+                                ? 'Demande de modification (réservation déjà acceptée par l’établissement)'
+                                : 'Demander une modification avant confirmation & paiement'}
+                            </p>
+                            {isAcceptedStatus && (
+                              <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
+                                Cette réservation a déjà été acceptée par le prestataire : elle ne sera pas modifiée silencieusement. Cette demande déclenche une re-validation avec l’établissement sans modifier votre paiement actuel.
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                {res.category === 'accommodation'
+                                  ? 'Nouvelle date d’arrivée'
+                                  : 'Nouvelle date'}
+                              </label>
+                              <input
+                                type="date"
+                                min={activeFolderStartDate || getTodayIso()}
+                                max={activeFolderEndDate || undefined}
+                                value={modReqDate}
+                                onChange={(e) => {
+                                  const nextD = e.target.value;
+                                  setModReqDate(nextD);
+                                  if (res.category === 'accommodation') {
+                                    if (!modReqCheckOutDate || modReqCheckOutDate <= nextD) {
+                                      setModReqCheckOutDate(addDaysIso(nextD, 1));
+                                    }
+                                  } else {
+                                    const nextSlots = buildAvailableSlotsForRes(res, nextD);
+                                    setModReqTime(nextSlots[0]?.startTime || '');
+                                  }
+                                }}
+                                required
+                                className="w-full min-h-[44px] px-2.5 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                              />
+                            </div>
+
+                            {res.category === 'accommodation' ? (
+                              <div>
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Nouvelle date de départ
+                                </label>
+                                <input
+                                  type="date"
+                                  min={modReqDate ? addDaysIso(modReqDate, 1) : getTodayIso()}
+                                  value={modReqCheckOutDate}
+                                  onChange={(e) => setModReqCheckOutDate(e.target.value)}
+                                  required
+                                  className="w-full min-h-[44px] px-2.5 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                />
+                              </div>
+                            ) : (
+                              <div>
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Nouvel horaire ({availableSlotsForMod.length} disponible
+                                  {availableSlotsForMod.length > 1 ? 's' : ''})
+                                </label>
+                                {availableSlotsForMod.length > 0 ? (
+                                  <select
+                                    value={modReqTime}
+                                    onChange={(e) => setModReqTime(e.target.value)}
+                                    required
+                                    className="w-full min-h-[44px] px-2.5 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                  >
+                                    {availableSlotsForMod.map((slot) => (
+                                      <option key={slot.startTime} value={slot.startTime}>
+                                        {slot.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <p className="text-rose-700 dark:text-rose-300 font-semibold py-2">
+                                    Aucun créneau libre à cette date.
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {res.category === 'transport' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Lieu de prise en charge
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={120}
+                                  value={modReqPickup}
+                                  onChange={(e) => setModReqPickup(e.target.value)}
+                                  placeholder="Ex : Aéroport FHB Abidjan"
+                                  className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Lieu de dépose / destination
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={120}
+                                  value={modReqDropoff}
+                                  onChange={(e) => setModReqDropoff(e.target.value)}
+                                  placeholder="Ex : Cocody / Grand-Bassam"
+                                  className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {res.category === 'accommodation' && (
+                            <div>
+                              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                Nombre de chambres souhaité
+                              </label>
+                              <NumericField
+                                min={1}
+                                max={10}
+                                value={modReqRoomsCount}
+                                onValueChange={(v) => setModReqRoomsCount(v)}
+                                className="w-32 min-h-[44px] px-2.5 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                              />
+                            </div>
+                          )}
+
+                          {(res.category === 'transport' || res.category === 'accommodation') &&
+                            alternativeCandidates.length > 0 && (
+                              <div>
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  {res.category === 'transport'
+                                    ? 'Changer de véhicule ou de prestataire (optionnel)'
+                                    : 'Changer d’établissement (optionnel)'}
+                                </label>
+                                <select
+                                  value={modReqAltServiceId}
+                                  onChange={(e) => setModReqAltServiceId(e.target.value)}
+                                  className="w-full min-h-[44px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                                >
+                                  <option value="">
+                                    Conserver l’actuel : {res.serviceTitle}
+                                  </option>
+                                  {alternativeCandidates.map((cand) => (
+                                    <option key={cand.id} value={cand.id}>
+                                      {cand.title} ({cand.cityId})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                          <div>
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Précision pour le prestataire / AMARO
+                            </label>
+                            <textarea
+                              rows={2}
+                              maxLength={400}
+                              value={modReqReason}
+                              onChange={(e) => setModReqReason(e.target.value)}
+                              placeholder="Ex : vol avancé d’une heure, demande de chambre communicante..."
+                              className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={!canSubmitModReq}
+                              className="min-h-[44px] px-4 py-2 font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl disabled:opacity-45"
+                            >
+                              {modReqBusyId === res.id
+                                ? 'Envoi en cours...'
+                                : 'Envoyer la demande de modification'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingModReqResId(null)}
+                              className="min-h-[44px] px-3 py-2 text-slate-600 dark:text-slate-300"
+                            >
+                              Fermer
+                            </button>
+                          </div>
+                        </form>
+                      );
+                    })()}
+
+                  {modReqFeedbackByRes[res.id] && (
+                    <div
+                      role="status"
+                      className={`p-3 rounded-xl text-xs space-y-1.5 border ${
+                        modReqFeedbackByRes[res.id].ok
+                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                          : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                      }`}
+                    >
+                      <p className="font-semibold">{modReqFeedbackByRes[res.id].message}</p>
+                      {toSafeExternalUrl(modReqFeedbackByRes[res.id].whatsappUrl) && (
+                        <a
+                          href={toSafeExternalUrl(modReqFeedbackByRes[res.id].whatsappUrl)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold"
+                        >
+                          Confirmer sur WhatsApp AMARO
                         </a>
                       )}
                     </div>

@@ -1389,6 +1389,7 @@ export interface CensusListingDoc {
 }
 
 export const PENDING_ASSISTANT_DRAFT_KEY = 'amaro_pending_assistant_draft_v1';
+export const PENDING_ASSISTANT_PACK_KEY = 'amaro_pending_assistant_pack_v1';
 
 export function getScopedPendingAssistantDraftKey(uid?: string | null): string {
   return `amaro_pending_assistant_draft_v2_${uid || 'guest'}`;

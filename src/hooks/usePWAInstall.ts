@@ -8,6 +8,23 @@ interface BeforeInstallPromptEvent extends Event {
 
 let swRegistered = false;
 
+export function ensurePwaServiceWorkerRegistered(): void {
+  if (typeof window === 'undefined' || swRegistered || !('serviceWorker' in navigator)) {
+    return;
+  }
+  swRegistered = true;
+  try {
+    registerSW({
+      immediate: true,
+      onRegisteredSW(_swUrl, registration) {
+        registration?.update().catch(() => {});
+      },
+    });
+  } catch {
+    // Non-blocking fallback when SW registration is unavailable in preview sandbox
+  }
+}
+
 export function useOnlineStatus(): boolean {
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -39,15 +56,7 @@ export function usePWAInstall() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-
-    if (!swRegistered && 'serviceWorker' in navigator) {
-      swRegistered = true;
-      try {
-        registerSW({ immediate: true });
-      } catch {
-        // Non-blocking fallback when SW registration is unavailable in preview sandbox
-      }
-    }
+    ensurePwaServiceWorkerRegistered();
 
     const ua = window.navigator.userAgent || '';
     const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);

@@ -933,6 +933,12 @@ export function evaluateJourneyBrain(
   const candidateDuration = Math.max(15, Number(candidate.durationMinutes || 90));
   const candidateEnd = candidateStart + candidateDuration;
 
+  if (candidate.category !== 'accommodation' && candidateStart % 30 !== 0) {
+    conflicts.push(
+      'Créneau invalide : sélectionnez uniquement un horaire disponible proposé dans la liste (tranches de 30 minutes).'
+    );
+  }
+
   const isAirportOrReturnKeyword = (slot: { serviceId?: string; serviceTitle?: string }) => {
     const raw = `${slot.serviceId || ''} ${slot.serviceTitle || ''}`.toLowerCase();
     return raw.includes('aeroport') || raw.includes('aéroport') || raw.includes('retour') || raw.includes('airport');
@@ -1278,8 +1284,8 @@ export function evaluateJourneyBrain(
           `Trajet entre villes trop serré : prévoyez au moins ${travelBuffer} min de route entre ${item.cityId} et ${candidate.cityId} autour de « ${item.serviceTitle} ».`
         );
       } else {
-        warnings.push(
-          `Temps de pause court (${travelBuffer} min recommandées) avec « ${item.serviceTitle} » (${item.cityId}).`
+        conflicts.push(
+          `Créneau indisponible : prévoyez au moins ${travelBuffer} min d’écart avec « ${item.serviceTitle} » (${item.startTime}–${item.endTime}).`
         );
       }
     }

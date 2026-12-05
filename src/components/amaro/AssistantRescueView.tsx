@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   PENDING_ASSISTANT_DRAFT_KEY,
+  PENDING_ASSISTANT_PACK_KEY,
   type AssistantBudgetPack,
   type AssistantBudgetPacksResponse,
   type AssistantChatHistoryItem,
@@ -28,8 +29,7 @@ import {
   type LocaleCode,
   type ServiceCategory,
 } from '../../types/amaro';
-export { PENDING_ASSISTANT_DRAFT_KEY };
-export const PENDING_ASSISTANT_PACK_KEY = 'amaro_pending_assistant_pack_v1';
+export { PENDING_ASSISTANT_DRAFT_KEY, PENDING_ASSISTANT_PACK_KEY };
 export function getScopedPendingAssistantDraftKey(uid?: string | null): string {
   return uid
     ? `${PENDING_ASSISTANT_DRAFT_KEY}_${uid}`
