@@ -36,7 +36,6 @@ import {
   checkDayGeographicCompatibility,
   checkTransportCoverageConflict,
   getDayTimeSlotMatrix,
-  inferTransportScope,
   validateCandidateSlotTime,
 } from '../../lib/scheduleSlotHelper';
 import { EDITORIAL_IMAGES, resolveItemEditorialImage } from '../../data/editorialMedia';
@@ -53,6 +52,8 @@ import {
   CIRCUIT_A_HONEST_AVAILABILITY_TEXT,
   CLIENT_TAXES_AND_FEES_LABEL,
   GENERIC_FALLBACK_ROOM_LABEL,
+  getOverRoomAdvisoryMessage,
+  getRecommendedMinRooms,
   OFFER_PRICE_STATE_LABELS,
   resolveHonestOfferAvailability,
   resolveServiceOffers,
@@ -114,6 +115,8 @@ interface ServiceDetailModalProps {
   targetDate?: string;
   folderStartDate?: string;
   folderEndDate?: string;
+  defaultTravelersCount?: number;
+  lodgingCityId?: string;
   arrivalFlightTime?: string;
   returnFlightTime?: string;
   isFolderReadOnly?: boolean;
@@ -144,6 +147,8 @@ export function ServiceDetailModal({
   targetDate,
   folderStartDate,
   folderEndDate,
+  defaultTravelersCount,
+  lodgingCityId,
   arrivalFlightTime,
   returnFlightTime,
   isFolderReadOnly = false,
@@ -305,32 +310,23 @@ export function ServiceDetailModal({
   const sealedItemConflict = useMemo(() => {
     if (!item) return null;
     if (item.category === 'accommodation') {
-      const existingStay = plannedItems.find(
-        (it) =>
-          it.category === 'accommodation' &&
-          prefillDate < (it.checkOutDate || addDaysIso(it.date, 1)) &&
-          prefillCheckOutDate > it.date
-      );
+      const existingStay = plannedItems.find((it) => it.category === 'accommodation');
       if (existingStay) {
-        return `Un hébergement (« ${existingStay.serviceTitle} ») est déjà choisi pour cette nuit. Modifiez-le depuis votre dossier tant qu’il n’est pas payé.`;
+        return `Un seul hébergement est prévu pour tout le séjour (« ${existingStay.serviceTitle} »). Cliquez sur « Modifier » depuis votre dossier pour en changer.`;
       }
     }
-    const isAirport =
-      item.category === 'transport' &&
-      /a[eé]roport|transfert/i.test(`${item.id} ${item.title}`);
-    if (isAirport) {
-      const existingAirport = plannedItems.find(
-        (it) =>
-          it.category === 'transport' &&
-          it.date === prefillDate &&
-          /a[eé]roport|transfert/i.test(`${it.serviceId} ${it.serviceTitle}`)
-      );
-      if (existingAirport) {
-        return `Un transfert aéroport (« ${existingAirport.serviceTitle} ») est déjà choisi pour le ${prefillDate}. Modifiez-le depuis votre dossier.`;
+    if (item.category === 'transport') {
+      const existingTransport = plannedItems.find((it) => it.category === 'transport');
+      if (existingTransport) {
+        return `Un seul transport est prévu pour tout votre séjour (« ${existingTransport.serviceTitle} »). Cliquez sur « Modifier » depuis votre dossier pour en changer.`;
       }
     }
     return null;
-  }, [item, plannedItems, prefillDate, prefillCheckOutDate]);
+  }, [item, plannedItems]);
+
+  const hasLockedFolderStay = Boolean(
+    folderStartDate && folderEndDate && folderEndDate > folderStartDate
+  );
 
   useEffect(() => {
     if (!item) return;
@@ -346,15 +342,20 @@ export function ServiceDetailModal({
     setFixedMenuPrice(15000);
     setShoppingDeliveryMode('retrait_boutique');
     setShoppingAddress('');
-    setTransportScope(
-      item.category === 'transport'
-        ? inferTransportScope({ serviceId: item.id, serviceTitle: item.title })
-        : 'single_day'
-    );
-    setParticipants(Math.min(2, Math.max(1, item.capacity || 2)));
-    const initialDate = targetDate || defaultDate;
+    const nextScope: TransportScope = item.category === 'transport' ? 'multi_day' : 'single_day';
+    setTransportScope(nextScope);
+    const initTravelers = Math.max(1, Number(defaultTravelersCount || 2));
+    setParticipants(initTravelers);
+    const initialDate =
+      (item.category === 'accommodation' || item.category === 'transport') && folderStartDate
+        ? folderStartDate
+        : targetDate || defaultDate;
+    const initialCheckOut =
+      (item.category === 'accommodation' || item.category === 'transport') && hasLockedFolderStay
+        ? folderEndDate!
+        : addDaysIso(initialDate, 1);
     setPrefillDate(initialDate);
-    setPrefillCheckOutDate(addDaysIso(initialDate, 1));
+    setPrefillCheckOutDate(initialCheckOut);
     const initialMatrix = getDayTimeSlotMatrix({
       existingItems: plannedItems,
       date: initialDate,
@@ -372,7 +373,9 @@ export function ServiceDetailModal({
     const firstValidSlot = initialMatrix.find((s) => s.available);
     setPrefillTime(firstValidSlot?.startTime || '');
     if (resolvedOffers.length > 0) {
-      setQuantitiesByOfferId({ [resolvedOffers[0].id]: 1 });
+      const defaultQty =
+        item.category === 'accommodation' ? getRecommendedMinRooms(initTravelers) : 1;
+      setQuantitiesByOfferId({ [resolvedOffers[0].id]: defaultQty });
     } else {
       setQuantitiesByOfferId({});
     }
@@ -384,6 +387,8 @@ export function ServiceDetailModal({
     plannedItems,
     folderStartDate,
     folderEndDate,
+    hasLockedFolderStay,
+    defaultTravelersCount,
     arrivalFlightTime,
     returnFlightTime,
   ]);
@@ -1140,19 +1145,37 @@ export function ServiceDetailModal({
 
             {/* Dates, Travelers, Pickup/Dropoff & Live Selection Validation (B2, B3, B6) */}
             <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3 text-xs">
+              {(item.category === 'accommodation' || item.category === 'transport') &&
+                hasLockedFolderStay && (
+                  <p className="text-[11px] font-semibold text-teal-800 dark:text-teal-300">
+                    Dates alignées et verrouillées sur votre séjour ({folderStartDate} → {folderEndDate}, {stayNights}{' '}
+                    {item.category === 'accommodation'
+                      ? `nuit${stayNights > 1 ? 's' : ''}`
+                      : `jour${stayNights > 1 ? 's' : ''}`}
+                    ). Modifiez les dates depuis votre dossier si besoin.
+                  </p>
+                )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    {item.category === 'accommodation' ? 'Date d’arrivée' : 'Date souhaitée'}
+                    {item.category === 'accommodation'
+                      ? 'Date d’arrivée'
+                      : item.category === 'transport'
+                      ? 'Début du séjour'
+                      : 'Date souhaitée'}
                   </label>
                   <input
                     type="date"
+                    disabled={
+                      (item.category === 'accommodation' || item.category === 'transport') &&
+                      hasLockedFolderStay
+                    }
                     min={folderStartDate || getTodayIso()}
                     value={prefillDate}
                     onChange={(e) => {
                       const next = e.target.value;
                       setPrefillDate(next);
-                      if (item.category === 'accommodation') {
+                      if (item.category === 'accommodation' || item.category === 'transport') {
                         if (prefillCheckOutDate <= next) {
                           setPrefillCheckOutDate(addDaysIso(next, 1));
                         }
@@ -1175,7 +1198,7 @@ export function ServiceDetailModal({
                         setPrefillTime(nextFirstValid?.startTime || '');
                       }
                     }}
-                    className={`w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border rounded-lg ${
+                    className={`w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border rounded-lg disabled:opacity-70 disabled:cursor-not-allowed ${
                       dateValidationError
                         ? 'border-rose-500 dark:border-rose-500'
                         : 'border-slate-300 dark:border-slate-700'
@@ -1191,10 +1214,11 @@ export function ServiceDetailModal({
                     </label>
                     <input
                       type="date"
+                      disabled={hasLockedFolderStay}
                       min={addDaysIso(prefillDate, 1)}
                       value={prefillCheckOutDate}
                       onChange={(e) => setPrefillCheckOutDate(e.target.value)}
-                      className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                      className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg disabled:opacity-70 disabled:cursor-not-allowed"
                     />
                   </div>
                 ) : (
@@ -1235,61 +1259,44 @@ export function ServiceDetailModal({
                     />
                     {item.category === 'accommodation' && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        1 à 5 pers. : 1 chambre acceptée. Dès 6 pers. : min. 2 chambres.
+                        1 à 5 pers. : 1 chambre minimum. Dès 6 pers. : min. {getRecommendedMinRooms(6)} chambres.
                       </p>
                     )}
                     {item.category === 'transport' && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        Nombre de voitures libre selon votre choix.
+                        Nombre de véhicules libre selon votre choix.
                         {prefillDate === folderStartDate && arrivalFlightTime
-                          ? ` Atterrissage à ${arrivalFlightTime} : départ possible 1 h à 2 h après.`
+                          ? ` Atterrissage à ${arrivalFlightTime} : prise en charge possible à partir d’1 h après.`
                           : ''}
                       </p>
                     )}
                   </div>
                 </div>
 
+              {item.category === 'accommodation' &&
+                (() => {
+                  const overRoomMsg = getOverRoomAdvisoryMessage(
+                    participants,
+                    selectionValidation.totalSelectedUnits
+                  );
+                  if (!overRoomMsg) return null;
+                  return (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                      {overRoomMsg}
+                    </div>
+                  );
+                })()}
+
               {item.category === 'transport' && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {[
-                      { id: 'single_day' as TransportScope, label: 'Trajet ponctuel' },
-                      { id: 'multi_day' as TransportScope, label: 'Location multi-jours' },
-                      { id: 'daily' as TransportScope, label: 'Forfait journée' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setTransportScope(opt.id);
-                          if (opt.id === 'multi_day' && prefillCheckOutDate <= prefillDate) {
-                            setPrefillCheckOutDate(addDaysIso(prefillDate, 1));
-                          }
-                        }}
-                        className={`min-h-[40px] px-2.5 py-1.5 rounded-lg font-semibold border transition-colors ${
-                          transportScope === opt.id
-                            ? 'bg-teal-700 text-white border-teal-700'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="p-3 rounded-lg bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs text-teal-950 dark:text-teal-100 space-y-1">
+                    <p className="font-bold">
+                      Transport unique pour tout le séjour ({stayNights} jour{stayNights > 1 ? 's' : ''}) · {prefillDate} → {prefillCheckOutDate}
+                    </p>
+                    <p className="text-teal-800 dark:text-teal-300">
+                      Tarif calculé sur tout le séjour (tarif journalier × {stayNights} jour{stayNights > 1 ? 's' : ''}). Couvre l’accueil et le retour aéroport{lodgingCityId && lodgingCityId !== 'abidjan' ? ` ainsi que le trajet Abidjan → ${lodgingCityId}` : ''} (à confirmer avec le prestataire selon sa fiche).
+                    </p>
                   </div>
-                  {transportScope === 'multi_day' && (
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        Date de fin de location ({stayNights} jour{stayNights > 1 ? 's' : ''})
-                      </label>
-                      <input
-                        type="date"
-                        min={prefillDate}
-                        value={prefillCheckOutDate}
-                        onChange={(e) => setPrefillCheckOutDate(e.target.value)}
-                        className="w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                      />
-                    </div>
-                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1514,19 +1521,45 @@ export function ServiceDetailModal({
                           </span>
                         </div>
 
+                        {selectionValidation.priceBreakdownFormula && (
+                          <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono font-bold text-slate-900 dark:text-slate-100">
+                            Formule : {selectionValidation.priceBreakdownFormula}
+                          </div>
+                        )}
+
                         {isPriceOnRequest ? (
                           <p className="font-medium text-amber-800 dark:text-amber-300">
                             Tarif sur demande : le prestataire confirmera son tarif réel avant tout règlement.
                           </p>
                         ) : (
                           <div className="space-y-1 text-slate-600 dark:text-slate-300">
-                            <p className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                              {item.category === 'restaurant' ||
-                              item.category === 'site' ||
-                              item.category === 'translation'
-                                ? 'Réservé pour vous — Paiement sur place.'
-                                : `Prix prestataire : ${sched.providerPrice.toLocaleString('fr-FR')} FCFA`}
-                            </p>
+                            {selectionValidation.hasPriceToVerify ? (
+                              <div className="space-y-1 font-mono">
+                                <p className="font-bold text-emerald-800 dark:text-emerald-300">
+                                  Total sûr (tarif ferme) :{' '}
+                                  {(selectionValidation.firmSubtotalInServiceCurrency || 0).toLocaleString('fr-FR')} FCFA
+                                </p>
+                                {(selectionValidation.toVerifySubtotalInServiceCurrency || 0) > 0 && (
+                                  <p className="font-bold text-amber-800 dark:text-amber-300">
+                                    Montant indicatif à vérifier :{' '}
+                                    {(selectionValidation.toVerifySubtotalInServiceCurrency || 0).toLocaleString('fr-FR')} FCFA
+                                  </p>
+                                )}
+                                {(selectionValidation.onRequestLinesCount || 0) > 0 && (
+                                  <p className="font-semibold text-amber-800 dark:text-amber-300">
+                                    + {selectionValidation.onRequestLinesCount} offre(s) « Tarif sur demande »
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <p className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                                {item.category === 'restaurant' ||
+                                item.category === 'site' ||
+                                item.category === 'translation'
+                                  ? 'Réservé pour vous — Paiement sur place.'
+                                  : `Prix sûr prestataire : ${sched.providerPrice.toLocaleString('fr-FR')} FCFA`}
+                              </p>
+                            )}
                             <p className="text-xs text-slate-500">
                               {CLIENT_TAXES_AND_FEES_LABEL} (réglés une seule fois par dossier).
                             </p>
@@ -1804,8 +1837,10 @@ export function ServiceDetailModal({
                 disabled={!canSubmitSelection}
                 onClick={async () => {
                   const prefill = buildPrefillPayload();
-                  await onAddToJourney(item, prefill);
-                  onClose();
+                  const ok = await onAddToJourney(item, prefill);
+                  if (ok !== false) {
+                    onClose();
+                  }
                 }}
                 className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl whitespace-nowrap shrink-0"
               >

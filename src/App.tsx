@@ -654,15 +654,16 @@ function AmaroPlatform() {
         }),
       });
       const brainData = await brainRes.json().catch(() => ({ valid: false }));
-      setLastBrainDiagnostic(brainData);
 
       if (!brainData.valid) {
+        setLastBrainDiagnostic(brainData);
         showToast(
           brainData.conflicts?.[0] ||
             'Modification bloquée : ce créneau est déjà occupé ou incompatible avec vos déplacements.'
         );
         return;
       }
+      setLastBrainDiagnostic(null);
 
       handleUpdateGuestDraft((prev) => ({
         ...prev,
@@ -1017,6 +1018,8 @@ function AmaroPlatform() {
   const setSelectedFolderId = useCallback(
     (folderId: string) => {
       setSelectedFolderIdState(folderId);
+      setLastBrainDiagnostic(null);
+      setLastExplorerAddition(null);
       if (authUser?.uid) {
         try {
           if (folderId) {
@@ -3723,9 +3726,9 @@ function AmaroPlatform() {
       }),
     });
     const brainData = await brainRes.json();
-    setLastBrainDiagnostic(brainData);
 
     if (!brainData.valid) {
+      setLastBrainDiagnostic(brainData);
       const conflictMsg =
         brainData.conflicts?.[0] || 'Conflit détecté par Amaro Journey Brain.';
       showToast(conflictMsg);
@@ -3744,6 +3747,7 @@ function AmaroPlatform() {
       });
       return false;
     }
+    setLastBrainDiagnostic(null);
 
     const computedEstimatedCost =
       typeof extras?.estimatedCost === 'number'
@@ -3795,19 +3799,8 @@ function AmaroPlatform() {
         ? `Étape validée (${startTime}) avec vigilance trajet : ${brainData.warnings[0]}`
         : `Ajouté au ${date} à ${startTime}. Retour à votre dossier de voyage.`;
       showToast(successMsg);
-      setLastExplorerAddition({
-        serviceId: item.id,
-        serviceTitle: item.title,
-        category: item.category,
-        cityId: item.cityId,
-        date,
-        startTime,
-        endTime: String(brainData.computedEndTime || '12:00'),
-        success: true,
-        message: successMsg,
-        warnings: Array.isArray(brainData.warnings) ? brainData.warnings : [],
-        addedAtNonce: Date.now(),
-      });
+      setLastExplorerAddition(null);
+      setExplorerJump(null);
       // A2: Return automatically to the journey dossier showing validated step & next chronological step
       setLastValidatedStage({ category: item.category, nonce: Date.now() });
       setForceAgendaSubTabNonce((n) => n + 1);
@@ -3854,19 +3847,8 @@ function AmaroPlatform() {
         ? `Étape validée (${startTime}) avec vigilance trajet : ${brainData.warnings[0]}`
         : `Ajouté au ${date} à ${startTime}. Retour à votre dossier de voyage.`;
       showToast(successMsg);
-      setLastExplorerAddition({
-        serviceId: item.id,
-        serviceTitle: item.title,
-        category: item.category,
-        cityId: item.cityId,
-        date,
-        startTime,
-        endTime: String(brainData.computedEndTime || '12:00'),
-        success: true,
-        message: successMsg,
-        warnings: Array.isArray(brainData.warnings) ? brainData.warnings : [],
-        addedAtNonce: Date.now(),
-      });
+      setLastExplorerAddition(null);
+      setExplorerJump(null);
       // A2: Return automatically to the journey dossier showing validated step & next chronological step
       setLastValidatedStage({ category: item.category, nonce: Date.now() });
       setForceAgendaSubTabNonce((n) => n + 1);
@@ -3928,15 +3910,16 @@ function AmaroPlatform() {
       }),
     });
     const brainData = await brainRes.json();
-    setLastBrainDiagnostic(brainData);
 
     if (!brainData.valid) {
+      setLastBrainDiagnostic(brainData);
       showToast(
         brainData.conflicts?.[0] ||
           'Modification bloquée par Amaro Journey Brain (conflit horaire ou changement de ville).'
       );
       return;
     }
+    setLastBrainDiagnostic(null);
 
     try {
       await updateDoc(doc(db, 'journey_folders', selectedFolderId, 'items', item.id), {
@@ -4105,14 +4088,7 @@ function AmaroPlatform() {
         return false;
       }
 
-      if (Array.isArray(data?.warnings)) {
-        setLastBrainDiagnostic({
-          valid: true,
-          involvesCityChange: Boolean(data.involvesCityChange),
-          conflicts: [],
-          warnings: data.warnings,
-        });
-      }
+      setLastBrainDiagnostic(null);
 
       if (data?.activationMode === 'level_c_instant') {
         showToast(
@@ -4461,7 +4437,8 @@ function AmaroPlatform() {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `notifications/${notificationId}`);
+      reportFirestoreListenerError(err, OperationType.UPDATE, `notifications/${notificationId}`);
+      showToast('Impossible de marquer cette notification pour le moment.');
     }
   };
 
@@ -5120,9 +5097,20 @@ function AmaroPlatform() {
     }
   };
 
-  const handleAdminSaveExtendedSettings = async (patch: Partial<SystemSettingDoc>) => {
-    if (!authUser?.uid || !isAdmin) return;
-    const { id: _ignore, ...cleanPatch } = patch as any;
+  const handleAdminSaveExtendedSettings = async (
+    patch: Partial<SystemSettingDoc>
+  ): Promise<boolean> => {
+    if (!authUser?.uid || !isAdmin) return false;
+    const { id: _ignore, ...rawPatch } = patch as Record<string, any>;
+    const cleanPatch: Record<string, any> = { ...rawPatch };
+    if (
+      cleanPatch.amaroWhatsappNumber !== undefined &&
+      cleanPatch.supportWhatsappNumber === undefined
+    ) {
+      cleanPatch.supportWhatsappNumber = cleanPatch.amaroWhatsappNumber;
+    }
+
+    let serverErrorMsg = '';
     try {
       const resp = await authorizedFetch('/api/amaro/admin/system-settings', {
         method: 'POST',
@@ -5130,32 +5118,193 @@ function AmaroPlatform() {
         body: JSON.stringify(cleanPatch),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        const errMsg = data?.error || `Erreur serveur (${resp.status}) lors de l’enregistrement.`;
-        showToast(errMsg);
-        return;
+      if (resp.ok) {
+        if (data?.setting) {
+          setCountrySetting((prev) => ({
+            ...(prev || ({ id: 'CI' } as SystemSettingDoc)),
+            ...data.setting,
+          }));
+        }
+        if (cleanPatch.countryOperationalStates) {
+          setPublicCountryStates((prev) => ({
+            ...prev,
+            ...cleanPatch.countryOperationalStates,
+          }));
+        }
+        await writeAuditLog(
+          'UPDATE_GOVERNANCE_SETTINGS',
+          'CI_BJ',
+          `Paramètres étendus mis à jour (${Object.keys(cleanPatch).join(', ')})`
+        );
+        showToast('Paramètres opérationnels et juridiques enregistrés.');
+        return true;
       }
-      if (data?.setting) {
+      serverErrorMsg =
+        data?.error || `Erreur serveur (${resp.status}) lors de l’enregistrement.`;
+    } catch {
+      serverErrorMsg =
+        'Erreur réseau lors de l’enregistrement de la configuration système.';
+    }
+
+    if (canUserAccessFirestore(authUser)) {
+      try {
+        const allowedKeys = new Set([
+          'countryCode', 'commissionPercent', 'serviceFeeFlat', 'taxPercent', 'currency',
+          'partnerCommissionPercent', 'attributionWindowDays', 'attributionModel',
+          'partnerMarginPercent', 'directoryMarginPercent', 'dossierFeeXof', 'dossierFeeAmount',
+          'dossierVerificationHours', 'dossierFeeDeadlineHours', 'minAdvanceHours',
+          'minBookingAdvanceDays', 'maxStayNights', 'maxTravelersPerFolder',
+          'ciBudgetMinPerTravelerDayXof', 'ciBudgetMaxPerTravelerDayXof',
+          'providerResponseHours', 'balancePaymentHours',
+          'maxPendingPaymentFolders', 'abandonmentRiskThreshold', 'alternativeBudgetTolerancePercent',
+          'maxVisitsCityChangeDay', 'maxVisitsSameCityDay', 'freeTimeBlocksPerDay',
+          'includeDossierFeeInAffiliateBase', 'localContributionPercent', 'localContributionLabel',
+          'amaroMobileMoneyNumber', 'amaroMobileMoneyHolder', 'amaroWhatsappNumber', 'supportWhatsappNumber',
+          'vaultKeyConfirmedByOwner', 'financialRetentionDuration', 'termsVersion', 'conventionVersion',
+          'includeDemoData', 'exchangeRateEurToXof', 'exchangeRateUsdToXof',
+          'exchangeRateSource', 'exchangeRateUpdatedAt',
+          'amaroFeePercent', 'amaroFeeFixed', 'amaroFeeCap', 'amaroFeeRounding',
+          'tvaActive', 'tvaRate',
+          'countryOperationalStates', 'photoRegistryOverrides',
+          'legalCompanyName', 'legalRccm', 'legalIfu', 'legalAddress', 'legalContact',
+          'waveNumber', 'orangeMoneyNumber', 'mtnMoneyNumber',
+        ]);
+        const stringMaxLens: Record<string, number> = {
+          legalCompanyName: 160,
+          legalRccm: 120,
+          legalIfu: 120,
+          legalAddress: 300,
+          legalContact: 240,
+          waveNumber: 80,
+          orangeMoneyNumber: 80,
+          mtnMoneyNumber: 80,
+        };
+
+        const buildSafeDoc = (
+          code: 'CI' | 'BJ',
+          existingData: Record<string, any> | null
+        ) => {
+          const base = {
+            ...(existingData || {}),
+            ...(code === 'CI' && countrySetting ? countrySetting : {}),
+            ...cleanPatch,
+          };
+          const out: Record<string, any> = {};
+          for (const [k, v] of Object.entries(base)) {
+            if (!allowedKeys.has(k) || v === undefined) continue;
+            if (typeof v === 'string') {
+              const maxLen = stringMaxLens[k] ?? 300;
+              out[k] = v.trim().slice(0, maxLen);
+            } else {
+              out[k] = v;
+            }
+          }
+          out.countryCode = code;
+          out.commissionPercent = Math.max(
+            0,
+            Math.min(100, Number(out.commissionPercent ?? 10))
+          );
+          out.serviceFeeFlat = Math.max(
+            0,
+            Math.min(10000000, Number(out.serviceFeeFlat ?? 500))
+          );
+          out.taxPercent = Math.max(0, Math.min(100, Number(out.taxPercent ?? 0)));
+          out.currency =
+            out.currency === 'EUR' || out.currency === 'USD' || out.currency === 'XOF'
+              ? out.currency
+              : 'XOF';
+          if (out.minAdvanceHours !== undefined) {
+            out.minAdvanceHours = Math.max(0, Math.min(720, Number(out.minAdvanceHours)));
+          }
+          if (out.minBookingAdvanceDays !== undefined) {
+            out.minBookingAdvanceDays = Math.max(
+              0,
+              Math.min(90, Math.round(Number(out.minBookingAdvanceDays)))
+            );
+          }
+          if (out.maxStayNights !== undefined) {
+            out.maxStayNights = Math.max(1, Math.min(365, Math.round(Number(out.maxStayNights))));
+          }
+          if (out.maxTravelersPerFolder !== undefined) {
+            out.maxTravelersPerFolder = Math.max(
+              1,
+              Math.min(100, Math.round(Number(out.maxTravelersPerFolder)))
+            );
+          }
+          if (out.ciBudgetMinPerTravelerDayXof !== undefined) {
+            out.ciBudgetMinPerTravelerDayXof = Math.max(
+              1000,
+              Math.min(10000000, Math.round(Number(out.ciBudgetMinPerTravelerDayXof)))
+            );
+          }
+          if (out.ciBudgetMaxPerTravelerDayXof !== undefined) {
+            out.ciBudgetMaxPerTravelerDayXof = Math.max(
+              1000,
+              Math.min(100000000, Math.round(Number(out.ciBudgetMaxPerTravelerDayXof)))
+            );
+          }
+          if (out.dossierFeeDeadlineHours !== undefined) {
+            out.dossierFeeDeadlineHours = Math.max(
+              1,
+              Math.min(336, Math.round(Number(out.dossierFeeDeadlineHours)))
+            );
+          }
+          out.updatedBy = authUser.uid;
+          out.createdAt = existingData?.createdAt || serverTimestamp();
+          out.updatedAt = serverTimestamp();
+          return out;
+        };
+
+        const ciRef = doc(db, 'system_settings', 'CI');
+        const ciSnap = await getDoc(ciRef);
+        const ciPayload = buildSafeDoc(
+          'CI',
+          ciSnap.exists() ? (ciSnap.data() as Record<string, any>) : null
+        );
+        await setDoc(ciRef, ciPayload);
+
+        try {
+          const bjRef = doc(db, 'system_settings', 'BJ');
+          const bjSnap = await getDoc(bjRef);
+          const bjPayload = buildSafeDoc(
+            'BJ',
+            bjSnap.exists() ? (bjSnap.data() as Record<string, any>) : null
+          );
+          await setDoc(bjRef, bjPayload);
+        } catch {
+          // Non-blocking legacy mirror doc
+        }
+
+        const { createdAt: _ca, updatedAt: _ua, ...localSettingPatch } = ciPayload;
         setCountrySetting((prev) => ({
           ...(prev || ({ id: 'CI' } as SystemSettingDoc)),
-          ...data.setting,
+          ...localSettingPatch,
+          id: 'CI',
         }));
+        if (cleanPatch.countryOperationalStates) {
+          setPublicCountryStates((prev) => ({
+            ...prev,
+            ...cleanPatch.countryOperationalStates,
+          }));
+        }
+        await writeAuditLog(
+          'UPDATE_GOVERNANCE_SETTINGS',
+          'CI_BJ',
+          `Paramètres étendus mis à jour (${Object.keys(cleanPatch).join(', ')})`
+        );
+        showToast('Paramètres opérationnels et juridiques enregistrés.');
+        return true;
+      } catch (fallbackErr) {
+        reportFirestoreListenerError(
+          fallbackErr,
+          OperationType.WRITE,
+          'system_settings/CI'
+        );
       }
-      if (cleanPatch.countryOperationalStates) {
-        setPublicCountryStates((prev) => ({
-          ...prev,
-          ...cleanPatch.countryOperationalStates,
-        }));
-      }
-      await writeAuditLog(
-        'UPDATE_GOVERNANCE_SETTINGS',
-        'CI_BJ',
-        `Paramètres étendus mis à jour (${Object.keys(cleanPatch).join(', ')})`
-      );
-      showToast('Paramètres opérationnels et juridiques enregistrés.');
-    } catch {
-      showToast('Erreur réseau lors de l’enregistrement de la configuration système.');
     }
+
+    showToast(serverErrorMsg || 'Erreur lors de l’enregistrement des paramètres.');
+    return false;
   };
 
   const handleAdminSavePlatformContent = async (
@@ -6115,7 +6264,9 @@ function AmaroPlatform() {
         <div
           role="status"
           aria-live="polite"
-          className="no-print fixed bottom-16 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 px-4 py-3 text-xs font-medium bg-[#0B192C] text-white border border-slate-700 rounded-xl shadow-lg"
+          onClick={() => setToastMsg('')}
+          title="Cliquer pour fermer"
+          className="no-print fixed bottom-16 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 px-4 py-3 text-xs font-medium bg-[#0B192C] text-white border border-slate-700 rounded-xl shadow-lg cursor-pointer"
         >
           {toastMsg}
         </div>
@@ -6412,6 +6563,7 @@ function AmaroPlatform() {
               onRequireSignIn={handleSignIn}
               onOpenJourneyTab={() => {
                 setLastExplorerAddition(null);
+                setExplorerJump(null);
                 setActiveTab('journey');
               }}
               onAddServiceToJourney={handleAddServiceToJourney}
@@ -6430,6 +6582,12 @@ function AmaroPlatform() {
               }
               activeFolderEndDate={
                 authUser?.uid ? activeFolder?.endDate : guestGuidedDraft.departureDate
+              }
+              activeFolderTravelersCount={
+                authUser?.uid ? activeFolder?.travelersCount : guestGuidedDraft.travelersCount
+              }
+              activeFolderLodgingCityId={
+                authUser?.uid ? activeFolder?.primaryCityId : guestGuidedDraft.lodgingCityId
               }
               activeFolderArrivalFlightTime={activeGuidedMeta.arrivalTime}
               activeFolderReturnFlightTime={activeGuidedMeta.departureTime}
@@ -6490,6 +6648,9 @@ function AmaroPlatform() {
               onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
               userSavedPrefs={userSavedPrefs}
               onToggleNotificationChannel={handleToggleNotificationChannel}
+              onToggleMuteNonEssential={
+                authUser ? handleToggleMuteNonEssential : undefined
+              }
               lastBrainDiagnostic={lastBrainDiagnostic}
               identityByReservation={clientIdentityByRes}
               onNotify={showToast}
@@ -6557,7 +6718,9 @@ function AmaroPlatform() {
               authUserUid={authUser?.uid || null}
               clientDisplayName={userPublic?.displayName || authUser?.displayName || ''}
               emergencyNumbers={emergencyNumbers}
-              supportWhatsappNumber={countrySetting?.amaroWhatsappNumber}
+              supportWhatsappNumber={
+                countrySetting?.amaroWhatsappNumber || countrySetting?.supportWhatsappNumber
+              }
               sessionDraft={sessionDraft}
               onUpdateSessionDraft={handleUpdateSessionDraft}
               onOpenExplorer={(cityId, category, itemId) => {

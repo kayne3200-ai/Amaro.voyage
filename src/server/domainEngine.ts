@@ -988,15 +988,15 @@ export function evaluateJourneyBrain(
   ) {
     const arrivalMin = parseMinutes(rulesConfig.arrivalFlightTime);
     if (candidate.category === 'transport' && !looksLikeReturnTransport) {
-      // Point 4 : le transport démarre au plus tôt 1 h à 2 h après l'atterrissage.
+      // Le transport démarre au plus tôt 1 h après l'atterrissage.
       if (candidateStart < arrivalMin + 60) {
         conflicts.push(
-          `Marge après atterrissage insuffisante : votre transport démarre au plus tôt 1 h à 2 h après votre atterrissage (${rulesConfig.arrivalFlightTime}), soit à partir de ${formatMinutesHhMm(arrivalMin + 60)}.`
+          `Votre vol arrive à ${rulesConfig.arrivalFlightTime} : le transport commence à partir de ${formatMinutesHhMm(arrivalMin + 60)}. Choisissez un horaire à partir de ${formatMinutesHhMm(arrivalMin + 60)}.`
         );
       }
     } else if (candidate.category !== 'transport' && candidateStart < arrivalMin + 180) {
       conflicts.push(
-        `Marge après atterrissage insuffisante : attendez au moins 3 h après votre atterrissage (${rulesConfig.arrivalFlightTime}) avant la première activité.`
+        `Votre vol arrive à ${rulesConfig.arrivalFlightTime} : la première activité est possible à partir de ${formatMinutesHhMm(arrivalMin + 180)}. Choisissez un horaire à partir de ${formatMinutesHhMm(arrivalMin + 180)}.`
       );
     }
   }
@@ -1065,7 +1065,7 @@ export function evaluateJourneyBrain(
     }
   }
 
-  // A1 & B2 : Couverture transport (ponctuel 1 jour / multi-jours / journalier) et transfert aéroport unique
+  // A1 & B2 : Un seul transport pour tout le séjour (aller/retour aéroport inclus)
   if (candidate.category === 'transport') {
     const scopeConflict = checkTransportCoverageConflict(
       filteredExistingItems.map((it) => ({
@@ -1093,26 +1093,7 @@ export function evaluateJourneyBrain(
     }
   }
 
-  // Partie 8 — Transport Principal Exclusivity Rule across the itinerary
-  if (
-    candidate.category === 'transport' &&
-    !isPunctualUrbanOrDeliveryTransport(candidate)
-  ) {
-    const candidateProviderId = resolveTransportProviderId(candidate);
-    if (candidateProviderId) {
-      const conflictingTransport = filteredExistingItems.find((it) => {
-        if (it.category !== 'transport') return false;
-        if (isPunctualUrbanOrDeliveryTransport(it)) return false;
-        const existingProviderId = resolveTransportProviderId(it);
-        return Boolean(existingProviderId && existingProviderId !== candidateProviderId);
-      });
-      if (conflictingTransport) {
-        conflicts.push(
-          `Règle Transport Amaro : Un même itinéraire conserve un seul prestataire de transport principal (plusieurs véhicules chez le même loueur sont possibles), mais ne peut pas mélanger plusieurs prestataires de transport distincts (« ${conflictingTransport.serviceTitle} » est déjà retenu).`
-        );
-      }
-    }
-  }
+  // Règle Transport unique déjà appliquée ci-dessus via checkTransportCoverageConflict.
 
   const sameDayItems = filteredExistingItems.filter((it) => it.date === candidate.date);
 
@@ -1178,27 +1159,14 @@ export function evaluateJourneyBrain(
     );
   }
 
-  // Règle Hébergement :
-  // En Côte d'Ivoire (strict 1 chambre / hébergement par nuit et par groupe) vs mode multi-chambres historique
+  // Règle Hébergement unique : un seul hôtel pour tout le séjour
   if (candidate.category === 'accommodation') {
-    const strictSingleRoom =
-      rulesConfig?.countryCode === 'CI' || rulesConfig?.enforceSingleRoomPerNight === true;
-    const otherLodging = filteredExistingItems.find((it) => {
-      if (it.category !== 'accommodation') return false;
-      if (!strictSingleRoom && candidate.serviceId && it.serviceId === candidate.serviceId) {
-        return false;
-      }
-      if (it.date === candidate.date) return true;
-      if (it.checkOutDate && it.checkOutDate > it.date) {
-        return candidate.date >= it.date && candidate.date < it.checkOutDate;
-      }
-      return false;
-    });
+    const otherLodging = filteredExistingItems.find(
+      (it) => it.category === 'accommodation'
+    );
     if (otherLodging) {
       conflicts.push(
-        strictSingleRoom
-          ? `Une seule chambre / un seul hébergement par nuit et par groupe est autorisé : « ${otherLodging.serviceTitle} » couvre déjà la nuit du ${candidate.date}.`
-          : `Règle Hébergement : Un autre établissement (« ${otherLodging.serviceTitle} ») est déjà prévu pour la même nuit (${candidate.date}). Vous pouvez réserver plusieurs chambres dans le même établissement, mais pas deux hébergements différents la même nuit.`
+        `Règle Hébergement : Un seul hébergement est autorisé pour tout le séjour (« ${otherLodging.serviceTitle} » est déjà choisi). Cliquez sur « Modifier » dans votre dossier pour en changer ou ajuster le nombre de chambres.`
       );
     }
 
@@ -1262,6 +1230,18 @@ export function evaluateJourneyBrain(
 
   for (const item of sameDayItems) {
     if (item.category === 'accommodation' || candidate.category === 'accommodation') {
+      continue;
+    }
+    if (
+      (item.category === 'transport' &&
+        candidate.category !== 'transport' &&
+        (item.transportScope === 'multi_day' ||
+          (item.checkOutDate && item.checkOutDate > item.date))) ||
+      (candidate.category === 'transport' &&
+        item.category !== 'transport' &&
+        (rulesConfig?.candidateTransportScope === 'multi_day' ||
+          (rulesConfig?.checkOutDate && rulesConfig.checkOutDate > candidate.date)))
+    ) {
       continue;
     }
     const itemStart = parseMinutes(item.startTime);

@@ -233,7 +233,7 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isCreate ? 'Ajouter une prestation' : `Administration — ${item?.title}`}
+      aria-label={isCreate ? 'Nouvelle fiche catalogue' : `Administration — ${item?.title}`}
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
     >
       <div className="w-full sm:max-w-2xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4">
@@ -243,7 +243,7 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
               Mode administrateur · {countryCode}
             </span>
             <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
-              {isCreate ? 'Ajouter une prestation au catalogue' : item?.title}
+              {isCreate ? 'Nouvelle fiche au catalogue' : item?.title}
             </h2>
           </div>
           <button

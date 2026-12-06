@@ -115,11 +115,8 @@ export function isDateCoveredByTransport(
   targetDate: string
 ): boolean {
   if (!slot.date || !targetDate) return false;
-  if (isSimpleAirportTransfer(slot)) {
-    return false;
-  }
   const scope = inferTransportScope(slot);
-  if (scope === 'multi_day') {
+  if (scope === 'multi_day' || (slot.checkOutDate && slot.checkOutDate > slot.date)) {
     const end = slot.checkOutDate && slot.checkOutDate >= slot.date ? slot.checkOutDate : slot.date;
     return targetDate >= slot.date && targetDate <= end;
   }
@@ -144,9 +141,12 @@ export function getBlockingTransportForDate<
       return s;
     }
   }
-  return null;
+  return slots.find((s) => s.category === 'transport') || null;
 }
 
+/**
+ * Règle Amaro : Un seul transport est autorisé pour tout le séjour (aller/retour aéroport inclus).
+ */
 export function checkTransportCoverageConflict(
   existingItems: Array<{
     id?: string;
@@ -172,53 +172,8 @@ export function checkTransportCoverageConflict(
     (it) => it.category === 'transport' && (!candidate.id || it.id !== candidate.id)
   );
   if (existingTransports.length === 0) return null;
-
-  const candScope = inferTransportScope(candidate);
-  const candStart = candidate.date;
-  const candEnd =
-    candScope === 'multi_day' && candidate.checkOutDate && candidate.checkOutDate >= candStart
-      ? candidate.checkOutDate
-      : candStart;
-
-  const candIsAirportTransfer = isSimpleAirportTransfer(candidate);
-
-  for (const ex of existingTransports) {
-    const exScope = inferTransportScope(ex);
-    const exIsAirport = isSimpleAirportTransfer(ex);
-    const exStart = ex.date;
-    const exEnd =
-      exScope === 'multi_day' && ex.checkOutDate && ex.checkOutDate >= exStart
-        ? ex.checkOutDate
-        : exStart;
-
-    const overlapsDateRange = candStart <= exEnd && candEnd >= exStart;
-    if (!overlapsDateRange) continue;
-
-    // Point 3 Exception : un simple transfert aéroport -> hôtel ne bloque PAS les autres jours ni une location de voiture
-    if (exIsAirport) {
-      if (candIsAirportTransfer && candStart === exStart) {
-        return `Un transfert aéroport (« ${ex.serviceTitle} ») est déjà choisi pour le ${candStart}. Vous pouvez seulement modifier la réservation existante.`;
-      }
-      continue;
-    }
-
-    if (exScope === 'multi_day') {
-      return `Un transport multi-jours (« ${ex.serviceTitle} », du ${exStart} au ${exEnd}) couvre déjà cette période. Le bouton est bloqué jusqu’au jour suivant la fin de location ; vous pouvez seulement modifier la réservation existante.`;
-    }
-    if (candScope === 'multi_day') {
-      return `Une location multi-jours du ${candStart} au ${candEnd} chevauche un transport déjà prévu (« ${ex.serviceTitle} » le ${exStart}). Modifiez la réservation existante.`;
-    }
-    if (exScope === 'daily' || candScope === 'daily') {
-      if (candIsAirportTransfer && exStart === candStart) {
-        continue;
-      }
-      return `Un transport journalier (« ${ex.serviceTitle} ») est déjà prévu pour le ${candStart}. Vous pouvez seulement modifier la réservation existante.`;
-    }
-    if (candIsAirportTransfer && exIsAirport && candStart === exStart) {
-      return `Un transfert aéroport (« ${ex.serviceTitle} ») est déjà choisi pour le ${candStart}. Vous pouvez seulement modifier la réservation existante.`;
-    }
-  }
-  return null;
+  const existing = existingTransports[0];
+  return `Un seul transport est prévu pour tout votre séjour (« ${existing.serviceTitle} »). Cliquez sur « Modifier » depuis votre dossier pour en changer.`;
 }
 
 export interface AvailableTimeSlotOption {
@@ -249,11 +204,20 @@ function getSlotBoundsAndSameDay(params: {
   serviceTitle?: string;
 }) {
   const dur = Math.max(30, Math.round(Number(params.durationMinutes || 90)));
+  const candidateIsFullStayTransport =
+    params.category === 'transport' &&
+    Boolean(params.folderEndDate && params.folderStartDate && params.folderEndDate > params.folderStartDate && params.date === params.folderStartDate);
   const sameDayActive = params.existingItems
     .filter(
       (it) =>
         it.date === params.date &&
         it.category !== 'accommodation' &&
+        !(
+          it.category === 'transport' &&
+          params.category !== 'transport' &&
+          (it.transportScope === 'multi_day' || (it.checkOutDate && it.checkOutDate > it.date))
+        ) &&
+        !(candidateIsFullStayTransport && it.category !== 'transport') &&
         !it.isFreeTimeBlock &&
         (!params.excludeItemId || it.id !== params.excludeItemId)
     )
@@ -348,12 +312,12 @@ export function validateCandidateSlotTime(params: {
     if (params.category === 'transport') {
       return {
         valid: false,
-        reason: `Trop tôt après votre atterrissage (${params.arrivalFlightTime}) : le transport démarre au plus tôt 1 h à 2 h après l’arrivée (à partir de ${fromMinutes(bounds.arrivalEarliestStart)}).`,
+        reason: `Votre vol arrive à ${params.arrivalFlightTime} : le transport commence à partir de ${fromMinutes(bounds.arrivalEarliestStart)}. Choisissez un horaire à partir de ${fromMinutes(bounds.arrivalEarliestStart)}.`,
       };
     }
     return {
       valid: false,
-      reason: `Trop tôt après votre atterrissage : attendez 3 h après ${params.arrivalFlightTime}.`,
+      reason: `Votre vol arrive à ${params.arrivalFlightTime} : la première activité est possible à partir de ${fromMinutes(bounds.arrivalEarliestStart)}. Choisissez un horaire à partir de ${fromMinutes(bounds.arrivalEarliestStart)}.`,
     };
   }
   if (bounds.returnLatestCutoff !== null) {

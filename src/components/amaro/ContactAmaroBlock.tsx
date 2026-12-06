@@ -40,8 +40,10 @@ export function resolveOfficialAmaroContact(
     : null;
 
   const rawContact = cleanClientSettingValue(countrySetting?.legalContact || '');
-  const hasEmail = isConfiguredSettingValue(rawContact) && rawContact.includes('@');
-  const emailAddress = hasEmail ? rawContact : null;
+  const emailMatch = isConfiguredSettingValue(rawContact)
+    ? /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.exec(rawContact)
+    : null;
+  const emailAddress = emailMatch ? emailMatch[0] : null;
   const emailHref = emailAddress
     ? `mailto:${emailAddress}?subject=${encodeURIComponent(
         `Assistance AMARO${titlePart}${refSuffix}`

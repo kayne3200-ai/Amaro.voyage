@@ -23,6 +23,7 @@ import {
   Scale,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { NumericField } from './NumericField';
 import type {
@@ -47,7 +48,6 @@ import {
   checkDayGeographicCompatibility,
   checkTransportCoverageConflict,
   getDayTimeSlotMatrix,
-  inferTransportScope,
   validateCandidateSlotTime,
 } from '../../lib/scheduleSlotHelper';
 import {
@@ -96,6 +96,8 @@ import {
   CLIENT_TAXES_AND_FEES_LABEL,
   computeCategoryPaymentSchedule,
   convertCurrencyIndicative,
+  getOverRoomAdvisoryMessage,
+  getRecommendedMinRooms,
   OFFER_PRICE_STATE_LABELS,
   resolveServiceOffers,
   validateAndPriceOfferSelection,
@@ -174,6 +176,8 @@ interface ExplorerViewProps {
   plannedItems?: JourneyItemDoc[];
   activeFolderStartDate?: string;
   activeFolderEndDate?: string;
+  activeFolderTravelersCount?: number;
+  activeFolderLodgingCityId?: string;
   activeFolderArrivalFlightTime?: string;
   activeFolderReturnFlightTime?: string;
   isFolderReadOnly?: boolean;
@@ -293,6 +297,8 @@ export function ExplorerView({
   plannedItems = [],
   activeFolderStartDate,
   activeFolderEndDate,
+  activeFolderTravelersCount,
+  activeFolderLodgingCityId,
   activeFolderArrivalFlightTime,
   activeFolderReturnFlightTime,
   isFolderReadOnly = false,
@@ -398,6 +404,10 @@ export function ExplorerView({
     }
   }, [selectedItemForAction]);
 
+  const hasLockedFolderStay = Boolean(
+    activeFolderStartDate && activeFolderEndDate && activeFolderEndDate > activeFolderStartDate
+  );
+
   const openActionModal = (
     item: CatalogueItem,
     mode: 'folder' | 'booking',
@@ -405,20 +415,27 @@ export function ExplorerView({
   ) => {
     if (isFolderReadOnly) return;
     const itemOffers = resolveServiceOffers(item, providerOffers);
+    const initTravelers =
+      prefill?.participants || Math.max(1, Number(activeFolderTravelersCount || 2));
+    const defaultRoomQty =
+      item.category === 'accommodation' ? getRecommendedMinRooms(initTravelers) : 1;
     const defaultQty =
       prefill?.quantitiesByOfferId && Object.keys(prefill.quantitiesByOfferId).length > 0
         ? { ...prefill.quantitiesByOfferId }
         : itemOffers.length > 0
-        ? { [itemOffers[0].id]: 1 }
+        ? { [itemOffers[0].id]: defaultRoomQty }
         : {};
+    const isStayWideCat = item.category === 'accommodation' || item.category === 'transport';
     const nextDate =
       prefill?.date ||
-      externalJump?.date ||
+      (isStayWideCat && activeFolderStartDate ? activeFolderStartDate : externalJump?.date) ||
       activeFolderStartDate ||
       (actionDate >= getTodayIso() ? actionDate : getDefaultStayDates(1, 1).arrivalDate);
     const nextCheckOut =
       prefill?.checkOutDate ||
-      (actionCheckOutDate > nextDate
+      (isStayWideCat && hasLockedFolderStay
+        ? activeFolderEndDate!
+        : actionCheckOutDate > nextDate
         ? actionCheckOutDate
         : addDaysIso(nextDate, 1));
     const slotMatrixForOpen =
@@ -443,23 +460,13 @@ export function ExplorerView({
       (prefill?.time && slotMatrixForOpen.some((s) => s.available && s.startTime === prefill.time)
         ? prefill.time
         : firstAvailOpen) || '';
-    const inferredScope =
-      item.category === 'transport'
-        ? prefill?.transportScope ||
-          inferTransportScope({
-            serviceId: item.id,
-            serviceTitle: item.title,
-            date: nextDate,
-            checkOutDate: prefill?.checkOutDate,
-          })
-        : 'single_day';
+    const inferredScope: TransportScope =
+      item.category === 'transport' ? 'multi_day' : 'single_day';
     setActionDate(nextDate);
     setActionCheckOutDate(nextCheckOut);
     setActionTime(smartTime);
     setActionTransportScope(inferredScope);
-    setActionParticipants(
-      prefill?.participants || Math.min(2, Math.max(1, item.capacity || 2))
-    );
+    setActionParticipants(initTravelers);
     setActionPickupLocation(prefill?.pickupLocation || '');
     setActionDropoffLocation(prefill?.dropoffLocation || '');
     setActionShoppingDeliveryMode(prefill?.shoppingDeliveryMode || 'retrait_boutique');
@@ -553,13 +560,13 @@ export function ExplorerView({
     return selectedCategory;
   }, [space, selectedCategory]);
 
-  const filteredItems = useMemo(() => {
+  const { filteredItems, isAbidjanTransportFallback } = useMemo(() => {
     const canViewCountry =
       isAdmin || isAdminPreview || isCountryOpen(selectedCountryCode, effectiveCountryStates, isAdmin);
     if (!canViewCountry) {
-      return [];
+      return { filteredItems: [], isAbidjanTransportFallback: false };
     }
-    const list = catalogue.filter((item) => {
+    const matchesFilters = (item: CatalogueItem, targetCityFilter: string) => {
       // Masquer les fiches brouillons / doublons archivés pour le public (visibles Admin uniquement)
       if (!isAdmin && item.status !== 'published') return false;
       // 5.8: Completely hide demo_test listings in production unless explicitly enabled by Admin
@@ -572,7 +579,7 @@ export function ExplorerView({
       ) {
         return false;
       }
-      if (selectedCityId !== 'all' && item.cityId !== selectedCityId) return false;
+      if (targetCityFilter !== 'all' && item.cityId !== targetCityFilter) return false;
 
       if (effectiveCategoryFilter === 'services_group') {
         if (!['translation', 'wellness', 'restaurant', 'shopping', 'guide'].includes(item.category)) {
@@ -607,23 +614,44 @@ export function ExplorerView({
         }
       }
       return true;
-    });
+    };
 
-    // Bloc 1: At equal relevance, always display Partenaire AMARO before public directory listings
-    return list.sort((a, b) => {
-      const aPartner =
-        !isAmaroOwnAssistanceOffer(a) &&
-        (a.dataOrigin === 'verified_partner' || Boolean(a.pilotConventionSigned))
-          ? 1
-          : 0;
-      const bPartner =
-        !isAmaroOwnAssistanceOffer(b) &&
-        (b.dataOrigin === 'verified_partner' || Boolean(b.pilotConventionSigned))
-          ? 1
-          : 0;
-      if (bPartner !== aPartner) return bPartner - aPartner;
-      return 0;
-    });
+    const sortPartnersFirst = (itemsList: CatalogueItem[]) =>
+      itemsList.sort((a, b) => {
+        const aPartner =
+          !isAmaroOwnAssistanceOffer(a) &&
+          (a.dataOrigin === 'verified_partner' || Boolean(a.pilotConventionSigned))
+            ? 1
+            : 0;
+        const bPartner =
+          !isAmaroOwnAssistanceOffer(b) &&
+          (b.dataOrigin === 'verified_partner' || Boolean(b.pilotConventionSigned))
+            ? 1
+            : 0;
+        if (bPartner !== aPartner) return bPartner - aPartner;
+        return 0;
+      });
+
+    const strictList = catalogue.filter((item) => matchesFilters(item, selectedCityId));
+    if (
+      strictList.length === 0 &&
+      effectiveCategoryFilter === 'transport' &&
+      selectedCityId !== 'all' &&
+      selectedCityId !== 'abidjan'
+    ) {
+      const abidjanList = catalogue.filter((item) => matchesFilters(item, 'abidjan'));
+      if (abidjanList.length > 0) {
+        return {
+          filteredItems: sortPartnersFirst(abidjanList),
+          isAbidjanTransportFallback: true,
+        };
+      }
+    }
+
+    return {
+      filteredItems: sortPartnersFirst(strictList),
+      isAbidjanTransportFallback: false,
+    };
   }, [
     catalogue,
     allowDemoData,
@@ -1073,18 +1101,18 @@ export function ExplorerView({
   const handleDirectDetailAddToJourney = async (
     item: CatalogueItem,
     prefill?: ServiceBookingPrefill
-  ) => {
-    if (!prefill || !prefill.date || !prefill.time) {
+  ): Promise<boolean> => {
+    const resolvedTime = prefill?.time || (item.category === 'accommodation' ? '14:00' : '');
+    if (!prefill || !prefill.date || !resolvedTime) {
       openActionModal(item, 'folder', prefill);
-      return;
+      return true;
     }
     const itemOffers = resolveServiceOffers(item, providerOffers);
     const reqLines = Object.entries(prefill.quantitiesByOfferId || {})
       .filter(([, q]) => q > 0)
       .map(([offerId, quantity]) => ({ offerId, quantity }));
     const isRange =
-      item.category === 'accommodation' ||
-      (item.category === 'transport' && prefill.transportScope === 'multi_day');
+      item.category === 'accommodation' || item.category === 'transport';
     const nights =
       isRange && prefill.checkOutDate
         ? Math.max(
@@ -1102,13 +1130,13 @@ export function ExplorerView({
       defaultUnitCapacity: item.capacity,
       availableOffers: itemOffers,
       requestedLines: reqLines.length > 0 ? reqLines : itemOffers[0] ? [{ offerId: itemOffers[0].id, quantity: 1 }] : [],
-      totalTravelers: prefill.participants || 2,
+      totalTravelers: prefill.participants || Math.max(1, Number(activeFolderTravelersCount || 2)),
       defaultDurationUnits: nights,
       rates: rateInfo?.rates,
     });
     if (!validation.valid) {
       openActionModal(item, 'folder', prefill);
-      return;
+      return true;
     }
     const offerSummary = validation.selectedLines
       .map((ln) => `${ln.quantity}× ${ln.offerName}`)
@@ -1133,7 +1161,7 @@ export function ExplorerView({
       selectedOffersPayload:
         reqLines.length > 0 ? reqLines : itemOffers[0] ? [{ offerId: itemOffers[0].id, quantity: 1 }] : [],
       checkOutDate: isRange ? prefill.checkOutDate : undefined,
-      transportScope: item.category === 'transport' ? prefill.transportScope : undefined,
+      transportScope: item.category === 'transport' ? 'multi_day' : undefined,
       pickupLocation: item.category === 'transport' ? prefill.pickupLocation : undefined,
       dropoffLocation:
         item.category === 'transport'
@@ -1149,7 +1177,7 @@ export function ExplorerView({
     const ok = await onAddServiceToJourney(
       item,
       prefill.date,
-      prefill.time,
+      resolvedTime,
       composedNote,
       extras
     );
@@ -1158,7 +1186,9 @@ export function ExplorerView({
       setShowCompareModal(false);
       setSelectedItemForAction(null);
       onOpenJourneyTab();
+      return true;
     }
+    return false;
   };
 
   const handleStoryFormSubmit = async (e: React.FormEvent) => {
@@ -1546,11 +1576,13 @@ export function ExplorerView({
                   Note horaire : {lastAdditionFeedback.warnings[0]}
                 </p>
               )}
-              {lastAdditionFeedback.conflicts && lastAdditionFeedback.conflicts.length > 0 && (
-                <p className="text-rose-800 dark:text-rose-200 font-medium">
-                  {lastAdditionFeedback.conflicts[0]}
-                </p>
-              )}
+              {lastAdditionFeedback.conflicts &&
+                lastAdditionFeedback.conflicts.length > 0 &&
+                lastAdditionFeedback.conflicts[0] !== lastAdditionFeedback.message && (
+                  <p className="text-rose-800 dark:text-rose-200 font-medium">
+                    {lastAdditionFeedback.conflicts[0]}
+                  </p>
+                )}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
@@ -1761,16 +1793,15 @@ export function ExplorerView({
             </section>
           )}
 
-          {/* Transport Exclusivity Rule Banner when viewing Transports */}
+          {/* Single Full-Stay Transport Rule Banner */}
           {space === 'transports' && (
             <div className="max-w-7xl mx-auto px-4 md:px-8 pt-6">
               <div className="p-4 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-2xl text-xs sm:text-sm text-teal-950 dark:text-teal-200 space-y-1">
                 <strong className="block font-display">
-                  Règle de Cohérence Transport AMARO Journey Brain :
+                  Règle Transport AMARO :
                 </strong>
                 <p>
-                  Pour garantir une logistique fiable sur votre séjour, votre Dossier de Voyage s’appuie sur <strong>un seul prestataire de transport principal</strong> (plusieurs véhicules autorisés chez ce même loueur), tout en autorisant librement les <strong>courses urbaines ponctuelles</strong>{' '}
-                  {activeCountry.code === 'BJ' ? '(Gozem, Yango)' : '(VTC locaux et taxis officiels)'}.
+                  Vous sélectionnez <strong>un seul transport pour tout le séjour</strong> (tarif journalier × nombre de jours du séjour). Il couvre l’accueil à l’aéroport à l’arrivée, vos déplacements du séjour et le retour à l’aéroport (périmètre à confirmer selon la fiche).
                 </p>
               </div>
             </div>
@@ -1904,7 +1935,7 @@ export function ExplorerView({
                 >
                   <Plus className="w-4 h-4" />
                   <span>
-                    Ajouter une prestation
+                    Nouvelle fiche catalogue
                     {selectedCityId !== 'all' ? ` (${selectedCityId})` : ''}
                   </span>
                 </button>
@@ -2163,6 +2194,20 @@ export function ExplorerView({
                 )}
               </div>
             </div>
+
+            {isAbidjanTransportFallback && (
+              <div
+                role="status"
+                className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs sm:text-sm text-amber-950 dark:text-amber-200 space-y-1"
+              >
+                <p className="font-bold">
+                  Aucun transport dans cette ville, voici les transports au départ d’Abidjan
+                </p>
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  Le transport unique sélectionné au départ d’Abidjan inclut la liaison vers votre ville de séjour ainsi que le retour vers l’aéroport.
+                </p>
+              </div>
+            )}
 
             {/* Service Cards Grid */}
             {isLoadingServices ? (
@@ -2865,11 +2910,18 @@ export function ExplorerView({
         targetDate={externalJump?.date || activeFolderStartDate || actionDate}
         folderStartDate={activeFolderStartDate}
         folderEndDate={activeFolderEndDate}
+        defaultTravelersCount={activeFolderTravelersCount}
+        lodgingCityId={activeFolderLodgingCityId || (selectedCityId !== 'all' ? selectedCityId : undefined)}
         arrivalFlightTime={activeFolderArrivalFlightTime}
         returnFlightTime={activeFolderReturnFlightTime}
         isFolderReadOnly={isFolderReadOnly}
         onOpenJourneyTab={onOpenJourneyTab}
-        onClose={() => setDetailItem(null)}
+        onClose={() => {
+          setDetailItem(null);
+          if (externalJump?.targetStep) {
+            onOpenJourneyTab();
+          }
+        }}
         onAddToJourney={handleDirectDetailAddToJourney}
         onRequestBooking={(it, prefill) => openActionModal(it, 'booking', prefill)}
         isAdmin={isAdmin}
@@ -2959,37 +3011,69 @@ export function ExplorerView({
             ref={actionModalRef}
             className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4"
           >
-            <div className="space-y-1">
-              <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
-                {selectedItemForAction.mode === 'folder'
-                  ? 'Coordination Amaro Journey Brain'
-                  : selectedItemForAction.item.activationLevel === 'level_c_instant'
-                  ? 'Niveau C · Réservation sur stock confirmé (anti-double réservation)'
-                  : selectedItemForAction.item.activationLevel === 'level_b_validation' ||
-                    selectedItemForAction.item.dataOrigin === 'verified_partner'
-                  ? 'Niveau B · Validation prestataire partenaire pilote'
-                  : 'Demande de disponibilité contrôlée côté serveur'}
-              </p>
-              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {selectedItemForAction.item.title}
-              </h3>
-              <p className="text-xs text-slate-500">
-                {selectedItemForAction.item.priceKnown === false
-                  ? 'Tarif sur demande : le montant exact sera confirmé par la conciergerie ou l’établissement avant toute validation de règlement.'
-                  : `Tarif unitaire de référence : ${formatItemPrice(selectedItemForAction.item)}`}
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                  {selectedItemForAction.mode === 'folder'
+                    ? 'Coordination Amaro Journey Brain'
+                    : selectedItemForAction.item.activationLevel === 'level_c_instant'
+                    ? 'Niveau C · Réservation sur stock confirmé (anti-double réservation)'
+                    : selectedItemForAction.item.activationLevel === 'level_b_validation' ||
+                      selectedItemForAction.item.dataOrigin === 'verified_partner'
+                    ? 'Niveau B · Validation prestataire partenaire pilote'
+                    : 'Demande de disponibilité contrôlée côté serveur'}
+                </p>
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {selectedItemForAction.item.title}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {selectedItemForAction.item.priceKnown === false
+                    ? 'Tarif sur demande : le montant exact sera confirmé par la conciergerie ou l’établissement avant toute validation de règlement.'
+                    : `Tarif unitaire de référence : ${formatItemPrice(selectedItemForAction.item)}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Fermer et revenir au dossier"
+                onClick={() => {
+                  setSelectedItemForAction(null);
+                  if (externalJump?.targetStep) {
+                    onOpenJourneyTab();
+                  }
+                }}
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             <form noValidate onSubmit={handleActionSubmit} className="space-y-3">
+              {((selectedItemForAction.item.category === 'accommodation' ||
+                selectedItemForAction.item.category === 'transport') &&
+                hasLockedFolderStay) && (
+                <div className="p-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-200">
+                  {selectedItemForAction.item.category === 'accommodation'
+                    ? `Hôtel unique pour tout le séjour : dates verrouillées sur votre voyage (${actionDate} → ${actionCheckOutDate}, ${actionStayNights} nuit${actionStayNights > 1 ? 's' : ''}).`
+                    : `Transport unique pour tout le séjour : valable du ${actionDate} au ${actionCheckOutDate} (${actionStayNights} jour${actionStayNights > 1 ? 's' : ''}), aller/retour aéroport inclus.`}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     {selectedItemForAction.item.category === 'accommodation'
-                      ? 'Date d’arrivée'
+                      ? 'Date d’arrivée (séjour)'
+                      : selectedItemForAction.item.category === 'transport'
+                      ? 'Début de prise en charge'
                       : 'Date souhaitée'}
                   </label>
                   <input
                     type="date"
+                    disabled={
+                      (selectedItemForAction.item.category === 'accommodation' ||
+                        selectedItemForAction.item.category === 'transport') &&
+                      hasLockedFolderStay
+                    }
                     min={activeFolderStartDate || getTodayIso()}
                     value={actionDate}
                     onChange={(e) => {
@@ -3022,7 +3106,7 @@ export function ExplorerView({
                       }
                     }}
                     required
-                    className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                    className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-65 ${
                       actionFieldErrors.date
                         ? 'border-rose-500 dark:border-rose-500'
                         : 'border-slate-300 dark:border-slate-700'
@@ -3042,6 +3126,7 @@ export function ExplorerView({
                     </label>
                     <input
                       type="date"
+                      disabled={hasLockedFolderStay}
                       min={addDaysIso(actionDate, 1)}
                       value={actionCheckOutDate}
                       onChange={(e) => {
@@ -3051,7 +3136,7 @@ export function ExplorerView({
                         }
                       }}
                       required
-                      className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border rounded-xl ${
+                      className={`w-full min-h-[44px] px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border rounded-xl disabled:opacity-65 ${
                         actionFieldErrors.checkOutDate
                           ? 'border-rose-500 dark:border-rose-500'
                           : 'border-slate-300 dark:border-slate-700'
@@ -3097,43 +3182,26 @@ export function ExplorerView({
               )}
 
               {selectedItemForAction.item.category === 'transport' && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200 block">
-                    Formule de transport :
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {[
-                      { id: 'single_day' as TransportScope, label: 'Trajet ponctuel' },
-                      { id: 'multi_day' as TransportScope, label: 'Location multi-jours' },
-                      { id: 'daily' as TransportScope, label: 'Forfait journée' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setActionTransportScope(opt.id);
-                          if (opt.id === 'multi_day' && actionCheckOutDate <= actionDate) {
-                            setActionCheckOutDate(
-                              new Date(Date.parse(`${actionDate}T00:00:00Z`) + 86_400_000)
-                                .toISOString()
-                                .slice(0, 10)
-                            );
-                          }
-                        }}
-                        className={`min-h-[40px] px-2.5 py-1.5 rounded-lg font-semibold border text-center transition-colors ${
-                          actionTransportScope === opt.id
-                            ? 'bg-teal-700 text-white border-teal-700'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      Transport unique pour tout le séjour ({actionStayNights} jour{actionStayNights > 1 ? 's' : ''})
+                    </span>
+                    <span className="font-mono text-teal-700 dark:text-teal-300">
+                      {actionDate} → {actionCheckOutDate}
+                    </span>
                   </div>
-                  {actionTransportScope === 'multi_day' && (
+                  <p className="text-slate-600 dark:text-slate-400">
+                    Couvre l’accueil à l’aéroport à l’arrivée, vos déplacements et le retour vers l’aéroport.
+                    {activeFolderLodgingCityId &&
+                    activeFolderLodgingCityId !== selectedItemForAction.item.cityId
+                      ? ` Trajet interurbain vers ${activeFolderLodgingCityId} à confirmer dans la fiche.`
+                      : ''}
+                  </p>
+                  {!hasLockedFolderStay && (
                     <div>
                       <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Date de fin de location ({actionStayNights} jour{actionStayNights > 1 ? 's' : ''})
+                        Date de fin du séjour ({actionStayNights} jour{actionStayNights > 1 ? 's' : ''})
                       </label>
                       <input
                         type="date"
@@ -3276,6 +3344,23 @@ export function ExplorerView({
                     );
                   })}
                 </div>
+                {selectedItemForAction.item.category === 'accommodation' &&
+                  (() => {
+                    const selectedRoomsCount = Object.values(actionQuantitiesByOfferId).reduce(
+                      (s, q) => s + (Number(q) || 0),
+                      0
+                    );
+                    const advisory = getOverRoomAdvisoryMessage(
+                      actionParticipants,
+                      selectedRoomsCount
+                    );
+                    if (!advisory) return null;
+                    return (
+                      <p className="text-xs font-semibold text-teal-800 dark:text-teal-300">
+                        {advisory}
+                      </p>
+                    );
+                  })()}
               </div>
 
               {selectedItemForAction.item.category === 'transport' && (
@@ -3458,17 +3543,36 @@ export function ExplorerView({
                 return (
                   <div className="space-y-3">
                     <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-2 tabular-nums">
+                      {modalOfferValidation.priceBreakdownFormula && (
+                        <p className="font-mono text-xs font-semibold text-teal-800 dark:text-teal-300">
+                          Détail du calcul : {modalOfferValidation.priceBreakdownFormula}
+                        </p>
+                      )}
                       <div className="flex items-center justify-between">
                         <span className="text-slate-600 dark:text-slate-400">
-                          Sous-total prestataire ({modalOfferValidation.totalSelectedUnits} unité
+                          Total ferme ({modalOfferValidation.totalSelectedUnits} unité
                           {modalOfferValidation.totalSelectedUnits > 1 ? 's' : ''})
                         </span>
                         <strong className="font-mono text-slate-900 dark:text-slate-100">
-                          {provSubtotal > 0
-                            ? `${provSubtotal.toLocaleString('fr-FR')} ${selectedItemForAction.item.currency === 'XOF' ? 'FCFA' : selectedItemForAction.item.currency}`
-                            : OFFER_PRICE_STATE_LABELS.price_on_request}
+                          {(modalOfferValidation.firmSubtotalInServiceCurrency ?? 0) > 0
+                            ? `${(modalOfferValidation.firmSubtotalInServiceCurrency ?? 0).toLocaleString('fr-FR')} ${selectedItemForAction.item.currency === 'XOF' ? 'FCFA' : selectedItemForAction.item.currency}`
+                            : '0 FCFA confirmé'}
                         </strong>
                       </div>
+                      {(modalOfferValidation.toVerifySubtotalInServiceCurrency ?? 0) > 0 && (
+                        <div className="flex items-center justify-between text-amber-800 dark:text-amber-300">
+                          <span>Estimation à vérifier (hors total ferme)</span>
+                          <strong className="font-mono">
+                            {(modalOfferValidation.toVerifySubtotalInServiceCurrency ?? 0).toLocaleString('fr-FR')}{' '}
+                            {selectedItemForAction.item.currency === 'XOF' ? 'FCFA' : selectedItemForAction.item.currency}
+                          </strong>
+                        </div>
+                      )}
+                      {(modalOfferValidation.onRequestLinesCount ?? 0) > 0 && (
+                        <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                          Inclut {modalOfferValidation.onRequestLinesCount ?? 0} ligne(s) « Tarif sur demande » (montant à confirmer séparément).
+                        </p>
+                      )}
 
                       {/* Client Transparency: Single Dossier Fee */}
                       {selectedItemForAction.mode === 'booking' && provSubtotal > 0 && (
@@ -3479,11 +3583,6 @@ export function ExplorerView({
                         </div>
                       )}
 
-                      {modalOfferValidation.hasPriceToVerify && (
-                        <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                          Estimation : inclut au moins une offre « Prix à vérifier » ou « Tarif sur demande ».
-                        </p>
-                      )}
                       {selectedItemForAction.mode === 'booking' && (
                         <p className="text-xs text-slate-500">
                           {selectedItemForAction.item.activationLevel === 'level_c_instant'
@@ -3549,7 +3648,12 @@ export function ExplorerView({
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedItemForAction(null)}
+                  onClick={() => {
+                    setSelectedItemForAction(null);
+                    if (externalJump?.targetStep) {
+                      onOpenJourneyTab();
+                    }
+                  }}
                   className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400"
                 >
                   Annuler

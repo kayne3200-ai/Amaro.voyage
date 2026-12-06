@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Bell,
+  BellOff,
   Check,
   Clock,
   CreditCard,
@@ -85,6 +86,7 @@ interface JourneyReservationsPanelProps {
   onlineCheckoutBusyId?: string | null;
   onRefreshChannelDispatches: () => Promise<void>;
   onToggleNotificationChannel?: (channel: 'email' | 'sms' | 'whatsapp') => Promise<void>;
+  onToggleMuteNonEssential?: () => Promise<void>;
   onMarkNotificationRead: (notificationId: string) => Promise<void>;
   onMarkAllNotificationsRead?: () => Promise<void>;
   onClientValidateReservation: (reservation: ReservationDoc) => Promise<void>;
@@ -217,6 +219,7 @@ export function JourneyReservationsPanel({
   onlineCheckoutBusyId = null,
   onRefreshChannelDispatches,
   onToggleNotificationChannel,
+  onToggleMuteNonEssential,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onClientValidateReservation,
@@ -439,7 +442,7 @@ export function JourneyReservationsPanel({
                   Alternatives réelles pour « {altDrawerRes.serviceTitle} » ({altDrawerRes.cityId})
                 </p>
                 <p className="text-slate-600 dark:text-slate-300">
-                  Jusqu’à 3 options compatibles (priorité aux Partenaires AMARO conventionnés et respect du transporteur principal unique).
+                  Jusqu’à 3 options compatibles (priorité aux Partenaires AMARO conventionnés et respect du transport unique du séjour).
                 </p>
               </div>
               <button
@@ -2173,6 +2176,41 @@ export function JourneyReservationsPanel({
                 );
               })}
             </div>
+            {onToggleMuteNonEssential && (
+              <button
+                type="button"
+                disabled={togglingChannel === 'mute'}
+                onClick={async () => {
+                  setTogglingChannel('mute');
+                  try {
+                    await onToggleMuteNonEssential();
+                  } finally {
+                    setTogglingChannel(null);
+                  }
+                }}
+                className={`w-full min-h-[44px] px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                  userSavedPrefs?.muteNonEssentialNotifications
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  {userSavedPrefs?.muteNonEssentialNotifications ? (
+                    <BellOff className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>Alertes non essentielles (rappels de confort)</span>
+                </span>
+                <span className="font-semibold shrink-0">
+                  {togglingChannel === 'mute'
+                    ? '...'
+                    : userSavedPrefs?.muteNonEssentialNotifications
+                    ? 'Mode calme actif'
+                    : 'Actives'}
+                </span>
+              </button>
+            )}
             {userSavedPrefs?.muteNonEssentialNotifications && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
                 Mode calme actif : seules les alertes critiques de réservation et paiement sont envoyées.

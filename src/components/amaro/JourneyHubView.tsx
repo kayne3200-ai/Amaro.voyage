@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bell,
   BookOpen,
   Calendar,
   Check,
@@ -233,6 +234,7 @@ interface JourneyHubViewProps {
   onMarkAllNotificationsRead?: () => Promise<void>;
   userSavedPrefs?: UserSavedPreferencesDoc | null;
   onToggleNotificationChannel?: (channel: 'email' | 'sms' | 'whatsapp') => Promise<void>;
+  onToggleMuteNonEssential?: () => Promise<void>;
   lastBrainDiagnostic: BrainDiagnostic | null;
   identityByReservation?: Record<string, IdentityVerificationDoc>;
   onNotify?: (msg: string) => void;
@@ -424,6 +426,7 @@ export function JourneyHubView({
   onMarkAllNotificationsRead,
   userSavedPrefs = null,
   onToggleNotificationChannel,
+  onToggleMuteNonEssential,
   lastBrainDiagnostic,
   identityByReservation = {},
   onNotify,
@@ -480,6 +483,7 @@ export function JourneyHubView({
   }, [countriesRegistry, selectedCountryCode]);
 
   const [subTab, setSubTab] = useState<JourneySubTab>('agenda');
+  const [showFallbackNotifications, setShowFallbackNotifications] = useState<boolean>(false);
   const [guidedStepRequest, setGuidedStepRequest] = useState<{
     step: 1 | 2 | 3 | 4 | 5;
     nonce: number;
@@ -508,7 +512,8 @@ export function JourneyHubView({
   ).replace(/[^0-9]/g, '');
   const amaroSupportEmail = (() => {
     const raw = cleanClientSettingValue(countrySetting?.legalContact);
-    return raw.includes('@') ? raw : '';
+    const match = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.exec(raw);
+    return match ? match[0] : '';
   })();
 
   useEffect(() => {
@@ -535,15 +540,24 @@ export function JourneyHubView({
     }
   }, [forceReservationsSubTabNonce, isCompletedLocked]);
   useEffect(() => {
-    if (forceNotificationsNonce > 0 && !isCompletedLocked) {
+    if (forceNotificationsNonce <= 0) return;
+    if (activeFolder && !isCompletedLocked) {
+      setShowFallbackNotifications(false);
       setSubTab('reservations');
       window.setTimeout(() => {
         document
           .getElementById('journey-notifications-section')
           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 150);
+    } else {
+      setShowFallbackNotifications(true);
+      window.setTimeout(() => {
+        document
+          .getElementById('journey-notifications-fallback')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
     }
-  }, [forceNotificationsNonce, isCompletedLocked]);
+  }, [forceNotificationsNonce, activeFolder, isCompletedLocked]);
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, [subTab, activeFolder?.id, lastValidatedStage?.nonce]);
@@ -3623,23 +3637,18 @@ export function JourneyHubView({
         </form>
       )}
 
-      {/* Last Journey Brain Server Diagnostic Banner */}
+      {/* Last Journey Brain Server Diagnostic Banner — uniquement en cas de conflit réel */}
       {lastBrainDiagnostic &&
-        (lastBrainDiagnostic.conflicts.length > 0 ||
-          lastBrainDiagnostic.warnings.length > 0) && (
-          <div className="no-print p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-2xl space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-300">
+        Array.isArray(lastBrainDiagnostic.conflicts) &&
+        lastBrainDiagnostic.conflicts.length > 0 && (
+          <div className="no-print p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-2xl space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-rose-900 dark:text-rose-300">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Contrôle Amaro Journey Brain (Agenda &amp; Cohérence Transport)</span>
+              <span>Conflit détecté par Amaro Journey Brain</span>
             </div>
-            {lastBrainDiagnostic.conflicts.map((c, idx) => (
-              <p key={`c-${idx}`} className="text-xs text-red-700 dark:text-red-300 font-medium">
-                • Blocage évité : {c}
-              </p>
-            ))}
-            {lastBrainDiagnostic.warnings.map((w, idx) => (
-              <p key={`w-${idx}`} className="text-xs text-amber-800 dark:text-amber-200">
-                • Vigilance horaire : {w}
+            {Array.from(new Set(lastBrainDiagnostic.conflicts)).map((c, idx) => (
+              <p key={`c-${idx}`} className="text-xs text-rose-800 dark:text-rose-200 font-medium">
+                {c}
               </p>
             ))}
           </div>
@@ -3698,6 +3707,69 @@ export function JourneyHubView({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {isSignedIn && (!activeFolder || isCompletedLocked) && showFallbackNotifications && (
+        <section
+          id="journey-notifications-fallback"
+          className="no-print p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Bell className="w-4 h-4 text-amber-500" />
+              <span>Mes notifications ({notifications.length})</span>
+            </h2>
+            <div className="flex items-center gap-2">
+              {onMarkAllNotificationsRead && notifications.some((n) => !n.read) && (
+                <button
+                  type="button"
+                  onClick={() => void onMarkAllNotificationsRead()}
+                  className="min-h-[36px] px-3 py-1 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                >
+                  Tout marquer lu
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowFallbackNotifications(false)}
+                aria-label="Fermer mes notifications"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          {notifications.length === 0 ? (
+            <p className="text-xs text-slate-500">Aucune notification pour le moment.</p>
+          ) : (
+            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+              {notifications.slice(0, 20).map((n) => (
+                <div
+                  key={n.id}
+                  className={`p-3 rounded-xl border text-xs space-y-1 ${
+                    n.read
+                      ? 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500'
+                      : 'bg-amber-50/70 dark:bg-slate-950 border-amber-300 dark:border-amber-700 text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="font-semibold">{n.title}</strong>
+                    {!n.read && (
+                      <button
+                        type="button"
+                        onClick={() => void onMarkNotificationRead(n.id)}
+                        className="text-xs font-semibold text-[#0B192C] dark:text-amber-400 underline shrink-0"
+                      >
+                        Marquer lu
+                      </button>
+                    )}
+                  </div>
+                  <p className="leading-relaxed">{n.body}</p>
+                </div>
+              ))}
             </div>
           )}
         </section>
@@ -5553,6 +5625,7 @@ export function JourneyHubView({
           onlineCheckoutBusyId={onlineCheckoutBusyId}
           onRefreshChannelDispatches={loadMyChannelDispatches}
           onToggleNotificationChannel={onToggleNotificationChannel}
+          onToggleMuteNonEssential={onToggleMuteNonEssential}
           onMarkNotificationRead={onMarkNotificationRead}
           onMarkAllNotificationsRead={onMarkAllNotificationsRead}
           onClientValidateReservation={onClientValidateReservation}

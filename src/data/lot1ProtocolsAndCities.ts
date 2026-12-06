@@ -130,7 +130,7 @@ export const LOT1_COUNTRY_ENHANCEMENTS: Record<string, Lot1CountryEnhancement> =
     localRulesFr: [
       'Devise officielle : Franc CFA BCEAO (XOF — parité fixe 1 EUR = 655,957 XOF). Numérotation téléphonique ivoirienne à 10 chiffres.',
       'Respect strict des chefferies traditionnelles, bois sacrés et danses de masques (Zaouli, Boloye) : demander l’autorisation avant toute photographie.',
-      'Règle Transport Amaro : un seul transporteur principal par itinéraire + courses urbaines (taxis orange ou VTC) à la demande.',
+      'Règle Transport Amaro : un seul transport pour tout le séjour (incluant l’accueil et le retour aéroport, tarif journalier × jours du séjour).',
     ],
     localRulesEn: [
       'Official currency: West African CFA Franc (XOF — fixed parity 1 EUR = 655.957 XOF). Ivorian phone numbers use 10 digits.',

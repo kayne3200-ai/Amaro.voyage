@@ -413,8 +413,74 @@ export interface ValidatedOfferSelectionResult {
   totalSelectedUnits: number;
   totalSelectedCapacity: number;
   providerSubtotalInServiceCurrency: number;
+  firmSubtotalInServiceCurrency?: number;
+  toVerifySubtotalInServiceCurrency?: number;
+  onRequestLinesCount?: number;
+  priceBreakdownFormula?: string;
   hasPriceToVerify: boolean;
   allPricesOnRequest: boolean;
+}
+
+export function getRecommendedMinRooms(travelersCount: number): number {
+  const n = Math.max(1, Math.round(Number(travelersCount || 1)));
+  return n <= 5 ? 1 : Math.ceil(n / 5);
+}
+
+export function getOverRoomAdvisoryMessage(
+  travelersCount: number,
+  totalSelectedRooms: number
+): string | null {
+  const n = Math.max(1, Math.round(Number(travelersCount || 1)));
+  const minRooms = getRecommendedMinRooms(n);
+  if (totalSelectedRooms > minRooms) {
+    if (minRooms === 1) {
+      return `Une chambre suffit pour ${n} voyageur${n > 1 ? 's' : ''}.`;
+    }
+    return `${minRooms} chambres suffisent pour ${n} voyageurs.`;
+  }
+  return null;
+}
+
+export function formatOfferSelectionFormula(params: {
+  category: ServiceCategory;
+  lines: SelectedOfferLine[];
+  currency?: CurrencyCode | string;
+}): string {
+  const curLabel = (params.currency || 'XOF') === 'XOF' ? 'FCFA' : String(params.currency || 'FCFA');
+  const parts: string[] = [];
+  for (const ln of params.lines) {
+    if (ln.priceState === 'price_on_request' || ln.unitPrice <= 0) {
+      parts.push(`${ln.quantity} × ${ln.offerName} : Tarif sur demande`);
+      continue;
+    }
+    const unitCur = (ln.originalCurrency || params.currency || 'XOF') === 'XOF'
+      ? 'FCFA'
+      : String(ln.originalCurrency || curLabel);
+    const qtyLabel =
+      params.category === 'accommodation'
+        ? `${ln.quantity} chambre${ln.quantity > 1 ? 's' : ''}`
+        : params.category === 'transport'
+        ? `${ln.quantity} véhicule${ln.quantity > 1 ? 's' : ''}`
+        : `${ln.quantity} unité${ln.quantity > 1 ? 's' : ''}`;
+    const dur = Math.max(1, ln.durationUnits || 1);
+    const durLabel =
+      params.category === 'accommodation'
+        ? `${dur} nuit${dur > 1 ? 's' : ''}`
+        : params.category === 'transport'
+        ? `${dur} jour${dur > 1 ? 's' : ''}`
+        : '';
+    const isPerPerson = ln.priceUnit.toLowerCase().includes('personne');
+    const factorA = isPerPerson ? `${ln.travelersCount} pers.` : qtyLabel;
+    const subtotalStr = Math.round(ln.lineSubtotal).toLocaleString('fr-FR').replace(/[\u00a0\u202f]/g, ' ');
+    const unitStr = Math.round(ln.unitPrice).toLocaleString('fr-FR').replace(/[\u00a0\u202f]/g, ' ');
+    const verifySuffix = ln.priceState === 'price_to_verify' ? ' (à vérifier)' : '';
+    if (durLabel) {
+      parts.push(`${factorA} × ${unitStr} × ${durLabel} = ${subtotalStr} ${unitCur}${verifySuffix}`);
+    } else {
+      parts.push(`${factorA} × ${unitStr} = ${subtotalStr} ${unitCur}${verifySuffix}`);
+    }
+  }
+  return parts.join(' + ');
 }
 
 export const INDICATIVE_RATES_PER_EUR: Record<string, number> = {
@@ -572,6 +638,9 @@ export function validateAndPriceOfferSelection(params: {
   let totalSelectedUnits = 0;
   let totalSelectedCapacity = 0;
   let providerSubtotalInServiceCurrency = 0;
+  let firmSubtotalInServiceCurrency = 0;
+  let toVerifySubtotalInServiceCurrency = 0;
+  let onRequestLinesCount = 0;
   let hasPriceToVerify = false;
   let knownPriceLines = 0;
 
@@ -641,12 +710,21 @@ export function validateAndPriceOfferSelection(params: {
       ? effectiveUnitPrice * lineTravelers * durationUnits
       : effectiveUnitPrice * qty * durationUnits;
 
-    providerSubtotalInServiceCurrency += convertToServiceCurrency(
+    const convertedLineSubtotal = convertToServiceCurrency(
       rawLineSubtotal,
       offer.originalCurrency || params.serviceCurrency,
       params.serviceCurrency,
       rates
     );
+
+    providerSubtotalInServiceCurrency += convertedLineSubtotal;
+    if (offer.priceState === 'price_on_request' || effectiveUnitPrice <= 0) {
+      onRequestLinesCount += 1;
+    } else if (offer.priceState === 'price_to_verify') {
+      toVerifySubtotalInServiceCurrency += convertedLineSubtotal;
+    } else {
+      firmSubtotalInServiceCurrency += convertedLineSubtotal;
+    }
 
     builtLines.push({
       offerId: offer.id,
@@ -680,10 +758,20 @@ export function validateAndPriceOfferSelection(params: {
       totalSelectedUnits: 0,
       totalSelectedCapacity: 0,
       providerSubtotalInServiceCurrency: 0,
+      firmSubtotalInServiceCurrency: 0,
+      toVerifySubtotalInServiceCurrency: 0,
+      onRequestLinesCount: 0,
+      priceBreakdownFormula: '',
       hasPriceToVerify: false,
       allPricesOnRequest: false,
     };
   }
+
+  const priceBreakdownFormula = formatOfferSelectionFormula({
+    category: params.category,
+    lines: builtLines,
+    currency: params.serviceCurrency,
+  });
 
   // Point 1 (Transport) : nombre de voitures libre, aucune règle X personnes par voiture.
   // Point 2 (Hébergement) : de 1 à 5 personnes = 1 seule chambre acceptée ; à partir de 6 personnes = minimum 2 chambres (ceil(N / 5)).
@@ -699,6 +787,10 @@ export function validateAndPriceOfferSelection(params: {
         totalSelectedUnits,
         totalSelectedCapacity,
         providerSubtotalInServiceCurrency,
+        firmSubtotalInServiceCurrency,
+        toVerifySubtotalInServiceCurrency,
+        onRequestLinesCount,
+        priceBreakdownFormula,
         hasPriceToVerify,
         allPricesOnRequest: knownPriceLines === 0,
       };
@@ -720,6 +812,10 @@ export function validateAndPriceOfferSelection(params: {
         totalSelectedUnits,
         totalSelectedCapacity,
         providerSubtotalInServiceCurrency,
+        firmSubtotalInServiceCurrency,
+        toVerifySubtotalInServiceCurrency,
+        onRequestLinesCount,
+        priceBreakdownFormula,
         hasPriceToVerify,
         allPricesOnRequest: knownPriceLines === 0,
       };
@@ -732,6 +828,10 @@ export function validateAndPriceOfferSelection(params: {
     totalSelectedUnits,
     totalSelectedCapacity,
     providerSubtotalInServiceCurrency,
+    firmSubtotalInServiceCurrency,
+    toVerifySubtotalInServiceCurrency,
+    onRequestLinesCount,
+    priceBreakdownFormula,
     hasPriceToVerify,
     allPricesOnRequest: knownPriceLines === 0,
   };

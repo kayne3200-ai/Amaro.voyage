@@ -8,7 +8,6 @@ import {
   LogIn,
   LogOut,
   Bell,
-  BellOff,
   Building2,
   Search,
 } from 'lucide-react';
@@ -61,8 +60,6 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
   isSignedIn,
   isSigningIn,
   unreadNotifications,
-  muteNonEssential,
-  onToggleMuteNonEssential,
   onSignIn,
   onSignOut,
   onOpenGlobalSearch,
@@ -220,29 +217,6 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
                   <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold flex items-center justify-center leading-none">
                     {unreadNotifications > 99 ? '99+' : unreadNotifications}
                   </span>
-                )}
-              </button>
-            )}
-            {isSignedIn && onToggleMuteNonEssential && (
-              <button
-                type="button"
-                onClick={onToggleMuteNonEssential}
-                title={
-                  muteNonEssential
-                    ? 'Notifications non essentielles coupées — cliquer pour réactiver'
-                    : 'Couper les notifications non essentielles en un clic'
-                }
-                aria-label="Couper ou réactiver les notifications non essentielles"
-                className={`min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg text-xs border transition-colors ${
-                  muteNonEssential
-                    ? 'bg-amber-950/70 border-amber-700 text-amber-300'
-                    : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                {muteNonEssential ? (
-                  <BellOff className="w-4 h-4" />
-                ) : (
-                  <Bell className="w-4 h-4" />
                 )}
               </button>
             )}
