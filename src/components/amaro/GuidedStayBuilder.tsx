@@ -47,7 +47,10 @@ import {
   formatOfferSelectionFormula,
   parseSelectedOffersJson,
 } from '../../lib/offerEngine';
-import { getDayTimeSlotMatrix } from '../../lib/scheduleSlotHelper';
+import {
+  getAvailableTimeSlotsForDay,
+  mergeOccupiedReservationsIntoItems,
+} from '../../lib/scheduleSlotHelper';
 import {
   addDaysIso,
   getDefaultStayDates,
@@ -60,6 +63,7 @@ import {
 } from '../../lib/formValidation';
 import { ContactAmaroBlock } from './ContactAmaroBlock';
 import { NumericField } from './NumericField';
+import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 
 export const GUEST_GUIDED_DRAFT_KEY = 'amaro_guided_journey_draft_v1';
 
@@ -776,11 +780,15 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
     [sortedItems]
   );
 
+  const occupiedScheduleItems = useMemo(
+    () => mergeOccupiedReservationsIntoItems(items, clientReservations, activeFolder?.id),
+    [items, clientReservations, activeFolder?.id]
+  );
+
   const isFolderPaid = useMemo(() => {
     if (!activeFolder) return false;
     return (
       activeFolder.status === 'paid' ||
-      activeFolder.status === 'active' ||
       clientReservations.some(
         (r) => r.folderId === activeFolder.id && r.paymentStatus === 'succeeded'
       )
@@ -943,8 +951,8 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       return;
     }
     const svc = catalogue.find((c) => c.id === it.serviceId);
-    const matrix = getDayTimeSlotMatrix({
-      existingItems: items,
+    const available = getAvailableTimeSlotsForDay({
+      existingItems: occupiedScheduleItems,
       excludeItemId: it.id,
       date: it.date,
       cityId: it.cityId,
@@ -958,7 +966,6 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
       serviceId: it.serviceId,
       serviceTitle: it.serviceTitle,
     });
-    const available = matrix.filter((s) => s.available);
     const matchesCurrent = available.some((s) => s.startTime === it.startTime);
     setEditTime(matchesCurrent ? it.startTime : available[0]?.startTime || '');
   };
@@ -1123,13 +1130,35 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
 
   const renderItemCard = (it: JourneyItemDoc) => {
     const isEditing = editingItemId === it.id;
+    const linkedReservation = activeFolder
+      ? clientReservations.find(
+          (r) =>
+            r.folderId === activeFolder.id &&
+            r.serviceId === it.serviceId &&
+            !['cancelled', 'refunded', 'rejected'].includes(r.status)
+        )
+      : undefined;
+    const isLinkedResConfirmedByAdmin = Boolean(
+      linkedReservation &&
+        (linkedReservation.coordinationStatus === 'confirmed' ||
+          ['accepted', 'awaiting_payment', 'alternative_proposed', 'confirmed'].includes(
+            linkedReservation.status
+          ) ||
+          linkedReservation.paymentStatus === 'succeeded')
+    );
+    const isAccommodationHiddenOnStep5 =
+      currentStep === 5 && it.category === 'accommodation';
     const isItemLocked =
-      isFolderReadOnly || it.stage === 'accepted' || it.stage === 'confirmed';
+      isFolderReadOnly ||
+      it.stage === 'accepted' ||
+      it.stage === 'confirmed' ||
+      isLinkedResConfirmedByAdmin ||
+      isAccommodationHiddenOnStep5;
     const svcForEdit = isEditing ? catalogue.find((c) => c.id === it.serviceId) : undefined;
     const editAvailableSlots =
       isEditing && it.category !== 'accommodation'
-        ? getDayTimeSlotMatrix({
-            existingItems: items,
+        ? getAvailableTimeSlotsForDay({
+            existingItems: occupiedScheduleItems,
             excludeItemId: it.id,
             date: editDate || it.date,
             cityId: it.cityId,
@@ -1142,7 +1171,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             openingHours: svcForEdit?.openingHours,
             serviceId: it.serviceId,
             serviceTitle: it.serviceTitle,
-          }).filter((s) => s.available)
+          })
         : [];
     const canSaveInlineEdit =
       !savingEdit &&
@@ -1296,7 +1325,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 </label>
                 <input
                   type="date"
-                  disabled={it.category === 'accommodation' || it.category === 'transport'}
+                  disabled={it.category === 'accommodation'}
                   min={arrivalDate || minAllowedIso}
                   max={departureDate || undefined}
                   value={editDate}
@@ -1309,8 +1338,8 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                       }
                       return;
                     }
-                    const nextSlots = getDayTimeSlotMatrix({
-                      existingItems: items,
+                    const nextSlots = getAvailableTimeSlotsForDay({
+                      existingItems: occupiedScheduleItems,
                       excludeItemId: it.id,
                       date: nextDate,
                       cityId: it.cityId,
@@ -1323,7 +1352,7 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                       openingHours: svcForEdit?.openingHours,
                       serviceId: it.serviceId,
                       serviceTitle: it.serviceTitle,
-                    }).filter((s) => s.available);
+                    });
                     if (!nextSlots.some((s) => s.startTime === editTime)) {
                       setEditTime(nextSlots[0]?.startTime || '');
                     }
@@ -1648,11 +1677,18 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 onChange={(e) => updateStayField({ lodgingCityId: e.target.value })}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               >
-                {country.cities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.region})
-                  </option>
-                ))}
+                {country.cities.map((c) => {
+                  const readiness =
+                    catalogue.length > 0
+                      ? evaluateCityBookability(country.code, c.id, catalogue)
+                      : null;
+                  const unready = Boolean(readiness && !readiness.bookable);
+                  return (
+                    <option key={c.id} value={c.id} disabled={unready && c.id !== lodgingCityId}>
+                      {c.name} ({c.region}){unready ? ' — Bientôt disponible' : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -2078,11 +2114,34 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             )}
           </div>
 
+          {catalogue.length > 0 &&
+            (() => {
+              const lodgingReadiness = evaluateCityBookability(
+                country.code,
+                lodgingCityId,
+                catalogue
+              );
+              if (lodgingReadiness.bookable) return null;
+              return (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Bientôt disponible pour {getCityName(lodgingCityId)}</p>
+                    <p className="mt-0.5">{lodgingReadiness.reasonText}</p>
+                  </div>
+                </div>
+              );
+            })()}
+
           <div className="flex justify-end pt-2">
             <button
               type="button"
+              disabled={
+                catalogue.length > 0 &&
+                !evaluateCityBookability(country.code, lodgingCityId, catalogue).bookable
+              }
               onClick={() => setStep(2)}
-              className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 rounded-xl transition-colors"
+              className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl transition-colors"
             >
               <span>Valider l’arrivée et choisir l’hébergement</span>
               <ArrowRight className="w-4 h-4" />
@@ -2161,11 +2220,19 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 onChange={(e) => updateStayField({ lodgingCityId: e.target.value })}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               >
-                {country.cities.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
+                {country.cities.map((c) => {
+                  const readiness =
+                    catalogue.length > 0
+                      ? evaluateCityBookability(country.code, c.id, catalogue)
+                      : null;
+                  const unready = Boolean(readiness && !readiness.bookable);
+                  return (
+                    <option key={c.id} value={c.id} disabled={unready && c.id !== lodgingCityId}>
+                      {c.name}
+                      {unready ? ' (Bientôt disponible)' : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div>
@@ -3104,11 +3171,11 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
           <div className="flex justify-start pt-1">
             <button
               type="button"
-              onClick={() => setStep(4)}
+              onClick={() => setStep(1)}
               className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Étape 4 · Départ</span>
+              <span>Revenir à mon dossier</span>
             </button>
           </div>
         </div>

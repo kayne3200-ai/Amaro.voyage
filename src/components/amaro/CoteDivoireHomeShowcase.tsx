@@ -20,6 +20,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  CatalogueItem,
   CommunityCommentDoc,
   CommunityPostDoc,
   CulturalStoryDoc,
@@ -28,6 +29,8 @@ import type {
   TravelerReviewDoc,
 } from '../../types/amaro';
 import { COTE_DIVOIRE_COUNTRY_DEF } from '../../data/coteDivoireCountryDef';
+import { CI_OFFICIAL_PUBLIC_DIRECTORIES } from '../../data/coteDivoireRegistry';
+import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 import {
   CI_CITY_EDITORIAL_MEDIA,
   CI_CULTURE_CAROUSEL_CHAPTERS,
@@ -40,6 +43,7 @@ interface CoteDivoireHomeShowcaseProps {
   isSignedIn: boolean;
   isAdmin: boolean;
   currentUserId?: string;
+  catalogue?: CatalogueItem[];
   approvedReviews: TravelerReviewDoc[];
   approvedStories: CulturalStoryDoc[];
   communityPosts: CommunityPostDoc[];
@@ -120,6 +124,7 @@ export function CoteDivoireHomeShowcase({
   isSignedIn,
   isAdmin,
   currentUserId,
+  catalogue,
   approvedReviews,
   approvedStories,
   communityPosts,
@@ -141,6 +146,7 @@ export function CoteDivoireHomeShowcase({
 }: CoteDivoireHomeShowcaseProps) {
   const ciCountry = COTE_DIVOIRE_COUNTRY_DEF;
   const isFr = locale !== 'en';
+  const effectiveCatalogue = catalogue && catalogue.length > 0 ? catalogue : CI_OFFICIAL_PUBLIC_DIRECTORIES;
 
   // Hero carousel state (auto-rotates gently, pauses on hover or manual pause)
   const [heroSlideIdx, setHeroSlideIdx] = useState<number>(0);
@@ -623,6 +629,7 @@ export function CoteDivoireHomeShowcase({
             const media = CI_CITY_EDITORIAL_MEDIA[city.id];
             const src = media?.src || '';
             const hasFailed = !src || Boolean(failedSrcs[src]);
+            const cityReadiness = evaluateCityBookability('CI', city.id, effectiveCatalogue);
 
             return (
               <article
@@ -650,6 +657,13 @@ export function CoteDivoireHomeShowcase({
                       </div>
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+                    {!cityReadiness.bookable && (
+                      <div className="absolute top-3 left-3">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold bg-amber-400 text-slate-950">
+                          Bientôt disponible
+                        </span>
+                      </div>
+                    )}
                     <div className="absolute bottom-3 inset-x-4 text-white space-y-0.5">
                       <p className="text-xs font-medium text-amber-300">
                         {city.region}
@@ -667,6 +681,12 @@ export function CoteDivoireHomeShowcase({
                     <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
                       {isFr ? city.summaryFr : city.summaryEn || city.summaryFr}
                     </p>
+                    {!cityReadiness.bookable && cityReadiness.missingCategories.length > 0 && (
+                      <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                        Ouverture prochainement · Manquant :{' '}
+                        {cityReadiness.missingCategories.map((m) => m.label).join(', ')}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -674,9 +694,17 @@ export function CoteDivoireHomeShowcase({
                   <button
                     type="button"
                     onClick={() => openCityOrCategory(city.id)}
-                    className="w-full min-h-[44px] inline-flex items-center justify-between px-4 py-2 rounded-xl bg-stone-100 hover:bg-amber-400 dark:bg-slate-800 dark:hover:bg-amber-400 text-slate-900 dark:text-slate-100 hover:text-slate-950 dark:hover:text-slate-950 text-xs font-bold transition-colors"
+                    className={`w-full min-h-[44px] inline-flex items-center justify-between px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+                      cityReadiness.bookable
+                        ? 'bg-stone-100 hover:bg-amber-400 dark:bg-slate-800 dark:hover:bg-amber-400 text-slate-900 dark:text-slate-100 hover:text-slate-950 dark:hover:text-slate-950'
+                        : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                    }`}
                   >
-                    <span>Explorer {city.name.split('(')[0].trim()}</span>
+                    <span>
+                      {cityReadiness.bookable
+                        ? `Explorer ${city.name.split('(')[0].trim()}`
+                        : `Bientôt disponible · ${city.name.split('(')[0].trim()}`}
+                    </span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
                 </div>

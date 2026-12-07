@@ -53,6 +53,11 @@ export function ListingTrustBadge({
   const isPendingProvider =
     variant === 'pending_provider_validation' ||
     Boolean(item && item.dataOrigin === 'pending_verification');
+  const isDirectoryVerified =
+    !isAmaroAssistance &&
+    !isConventionedPartner &&
+    !isPendingProvider &&
+    item?.verificationStatus === 'verified';
   const hasVerifiedRealPhoto = Boolean(item?.photoVerified && item?.customPhotoUrl);
 
   return (
@@ -75,9 +80,17 @@ export function ListingTrustBadge({
           <Clock className="w-3 h-3 shrink-0" />
           <span>En attente de validation</span>
         </span>
+      ) : isDirectoryVerified ? (
+        <span
+          title="Établissement recensé dont les informations ont été confirmées par le prestataire ou l’administrateur AMARO."
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+        >
+          <CheckCircle2 className="w-3 h-3 shrink-0" />
+          <span>Vérifié</span>
+        </span>
       ) : (
         <span
-          title="Établissement issu de sources publiques documentées, non encore conventionné avec AMARO. Vérification manuelle sur dossier."
+          title="Établissement issu de sources publiques documentées, non encore confirmé par le prestataire ou l’admin."
           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
         >
           <HelpCircle className="w-3 h-3 shrink-0" />

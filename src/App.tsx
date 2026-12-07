@@ -35,6 +35,7 @@ import {
   computeStayInclusiveDays,
   getDefaultStayDates,
 } from './lib/formValidation';
+import { mergeOccupiedReservationsIntoItems } from './lib/scheduleSlotHelper';
 import {
   PENDING_ASSISTANT_DRAFT_KEY,
   PENDING_ASSISTANT_PACK_KEY,
@@ -2995,6 +2996,18 @@ function AmaroPlatform() {
     folderId: string,
     status: JourneyFolderDoc['status']
   ) => {
+    const targetFolder = folders.find((f) => f.id === folderId);
+    const hasValidatedPayment = Boolean(
+      targetFolder &&
+        (targetFolder.status === 'paid' ||
+          clientReservations.some(
+            (r) => r.folderId === folderId && r.paymentStatus === 'succeeded'
+          ))
+    );
+    if ((status === 'active' || status === 'completed') && !hasValidatedPayment) {
+      showToast('Paiement validé requis avant d’accéder au Carnet de voyage.');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'journey_folders', folderId), {
         status,
@@ -3921,6 +3934,43 @@ function AmaroPlatform() {
     }
     setLastBrainDiagnostic(null);
 
+    if (item.category === 'transport') {
+      const linkedTransportRes = clientReservations.find(
+        (r) =>
+          r.folderId === selectedFolderId &&
+          r.serviceId === item.serviceId &&
+          r.category === 'transport' &&
+          !['cancelled', 'refunded', 'rejected'].includes(r.status)
+      );
+      if (linkedTransportRes) {
+        const isConfirmed =
+          linkedTransportRes.coordinationStatus === 'confirmed' ||
+          ['accepted', 'awaiting_payment', 'alternative_proposed', 'confirmed'].includes(
+            linkedTransportRes.status
+          ) ||
+          linkedTransportRes.paymentStatus === 'succeeded';
+        if (isConfirmed) {
+          showToast(
+            'Ce transport est déjà confirmé : envoyez une demande de modification depuis l’onglet Réservations.'
+          );
+          return;
+        }
+        const transportResp = await handleClientUpdateTransportDetails(linkedTransportRes.id, {
+          scheduledDate: nextDate,
+          scheduledTime: nextStartTime,
+          pickupLocation:
+            extras?.pickupLocation !== undefined
+              ? extras.pickupLocation
+              : item.pickupLocation || '',
+          dropoffLocation:
+            extras?.dropoffLocation !== undefined
+              ? extras.dropoffLocation
+              : item.dropoffLocation || '',
+        });
+        if (!transportResp.ok) return;
+      }
+    }
+
     try {
       await updateDoc(doc(db, 'journey_folders', selectedFolderId, 'items', item.id), {
         date: nextDate,
@@ -4318,6 +4368,40 @@ function AmaroPlatform() {
       const errMsg = 'Erreur réseau lors de l’envoi de la demande de modification.';
       showToast(errMsg);
       return { ok: false, message: errMsg };
+    }
+  };
+
+  // Point 5 (hors paiement) : avant confirmation admin, le client modifie date, heure et trajet du transport directement
+  const handleClientUpdateTransportDetails = async (
+    reservationId: string,
+    payload: {
+      scheduledDate: string;
+      scheduledTime: string;
+      pickupLocation: string;
+      dropoffLocation: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const resp = await authorizedFetch(
+        `/api/amaro/reservations/${encodeURIComponent(reservationId)}/transport-details`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errMsg = data?.error || 'Impossible de modifier ce transport.';
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      showToast('Date, heure et trajet du transport mis à jour.');
+      return { ok: true };
+    } catch {
+      const errMsg = 'Erreur réseau lors de la mise à jour du transport.';
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
     }
   };
 
@@ -6275,7 +6359,14 @@ function AmaroPlatform() {
       <main className="flex-1">
         <OfflineIndicator
           locale={locale}
-          hasOfflineSnapshot={Boolean(offlineSnapshot)}
+          hasOfflineSnapshot={Boolean(
+            offlineSnapshot &&
+              (folders.some((f) => f.status === 'paid') ||
+                clientReservations.some((r) => r.paymentStatus === 'succeeded') ||
+                offlineSnapshot.confirmedReservations.some(
+                  (r) => r.paymentStatus === 'succeeded'
+                ))
+          )}
           onOpenOfflineJournal={() => {
             setEntryMode('country');
             setActiveTab('journey');
@@ -6350,6 +6441,7 @@ function AmaroPlatform() {
               isSignedIn={Boolean(authUser?.uid && hasFirestoreSession)}
               isAdmin={isAdmin}
               currentUserId={authUser?.uid}
+              catalogue={combinedCatalogue}
               approvedReviews={approvedReviews}
               approvedStories={approvedStories}
               communityPosts={mergedCommunityPosts}
@@ -6570,7 +6662,15 @@ function AmaroPlatform() {
               onRequestReservation={handleRequestReservation}
               onSubmitCulturalStory={handleSubmitCulturalStory}
               approvedReviews={approvedReviews}
-              plannedItems={authUser?.uid ? folderItems : guestGuidedDraft.items}
+              plannedItems={
+                authUser?.uid
+                  ? mergeOccupiedReservationsIntoItems(
+                      folderItems,
+                      clientReservations,
+                      activeFolder?.id
+                    )
+                  : guestGuidedDraft.items
+              }
               lastAdditionFeedback={lastExplorerAddition}
               onClearLastAddition={() => setLastExplorerAddition(null)}
               emergencyNumbers={emergencyNumbers}
@@ -6700,6 +6800,7 @@ function AmaroPlatform() {
               onRevokePublicCarnet={handleRevokePublicCarnet}
               onRequestConciergeInterpreter={handleRequestConciergeInterpreter}
               onRequestReservationModification={handleRequestReservationModification}
+              onClientUpdateTransportDetails={handleClientUpdateTransportDetails}
               onClearOfflineSnapshot={() => {
                 clearOfflineTravelSnapshot(authUser?.uid || lastSignedInUidRef.current);
                 setOfflineSnapshot(null);

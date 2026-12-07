@@ -47,7 +47,7 @@ import type {
 import {
   checkDayGeographicCompatibility,
   checkTransportCoverageConflict,
-  getDayTimeSlotMatrix,
+  getAvailableTimeSlotsForDay,
   validateCandidateSlotTime,
 } from '../../lib/scheduleSlotHelper';
 import {
@@ -108,6 +108,10 @@ import {
   type AdminCatalogueModalMode,
   type AdminCatalogueUpsertInput,
 } from './AdminCatalogueModal';
+import {
+  evaluateCityBookability,
+  evaluateCountryCitiesBookability,
+} from '../../lib/cityReadinessHelper';
 
 interface RateInfo {
   rates: Record<'EUR' | 'XOF' | 'USD', number>;
@@ -438,9 +442,9 @@ export function ExplorerView({
         : actionCheckOutDate > nextDate
         ? actionCheckOutDate
         : addDaysIso(nextDate, 1));
-    const slotMatrixForOpen =
+    const availSlotsForOpen =
       item.category !== 'accommodation'
-        ? getDayTimeSlotMatrix({
+        ? getAvailableTimeSlotsForDay({
             existingItems: plannedItems,
             date: nextDate,
             cityId: item.cityId,
@@ -455,9 +459,9 @@ export function ExplorerView({
             serviceTitle: item.title,
           })
         : [];
-    const firstAvailOpen = slotMatrixForOpen.find((s) => s.available)?.startTime;
+    const firstAvailOpen = availSlotsForOpen[0]?.startTime;
     const smartTime =
-      (prefill?.time && slotMatrixForOpen.some((s) => s.available && s.startTime === prefill.time)
+      (prefill?.time && availSlotsForOpen.some((s) => s.startTime === prefill.time)
         ? prefill.time
         : firstAvailOpen) || '';
     const inferredScope: TransportScope =
@@ -545,6 +549,22 @@ export function ExplorerView({
       );
     }
   }, [activeCountry.code, activeCountry.cities]);
+
+  const cityReadinessByCityId = useMemo(
+    () =>
+      evaluateCountryCitiesBookability(
+        activeCountry.code,
+        activeCountry.cities.map((c) => c.id),
+        catalogue
+      ),
+    [activeCountry.code, activeCountry.cities, catalogue]
+  );
+
+  const selectedCityReadiness =
+    selectedCityId && selectedCityId !== 'all'
+      ? cityReadinessByCityId[selectedCityId] ||
+        evaluateCityBookability(activeCountry.code, selectedCityId, catalogue)
+      : null;
 
   // Category lock according to active dedicated space (B1: preserve sub-category selection inside 'services')
   const effectiveCategoryFilter = useMemo((): ServiceCategory | 'all' | 'services_group' => {
@@ -763,11 +783,11 @@ export function ExplorerView({
     return Math.max(1, Number.isFinite(diff) ? diff : 1);
   }, [selectedItemForAction, actionDate, actionCheckOutDate, actionTransportScope]);
 
-  const actionSlotMatrix = useMemo(() => {
+  const availableTimeSlots = useMemo(() => {
     if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') {
       return [];
     }
-    return getDayTimeSlotMatrix({
+    return getAvailableTimeSlotsForDay({
       existingItems: plannedItems,
       date: actionDate,
       cityId: selectedItemForAction.item.cityId,
@@ -790,11 +810,6 @@ export function ExplorerView({
     activeFolderArrivalFlightTime,
     activeFolderReturnFlightTime,
   ]);
-
-  const availableTimeSlots = useMemo(
-    () => actionSlotMatrix.filter((s) => s.available),
-    [actionSlotMatrix]
-  );
 
   useEffect(() => {
     if (!selectedItemForAction || selectedItemForAction.item.category === 'accommodation') return;
@@ -1894,12 +1909,20 @@ export function ExplorerView({
                         })
                       : { compatible: true, reason: undefined as string | undefined };
                   const cityIncompatible = !cityCompat.compatible && selectedCityId !== city.id;
+                  const cityReadiness = cityReadinessByCityId[city.id];
+                  const isUnreadyCity = Boolean(cityReadiness && !cityReadiness.bookable);
                   return (
                     <button
                       key={city.id}
                       type="button"
                       disabled={cityIncompatible}
-                      title={cityIncompatible ? cityCompat.reason : city.name}
+                      title={
+                        cityIncompatible
+                          ? cityCompat.reason
+                          : isUnreadyCity
+                          ? cityReadiness.reasonText
+                          : city.name
+                      }
                       onClick={() =>
                         setSelectedCityId((prev) => (prev === city.id ? 'all' : city.id))
                       }
@@ -1908,11 +1931,17 @@ export function ExplorerView({
                           ? 'bg-teal-700 text-white'
                           : cityIncompatible
                           ? 'bg-slate-100 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 text-slate-400 opacity-55 cursor-not-allowed'
+                          : isUnreadyCity
+                          ? 'bg-amber-50/70 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:border-amber-500'
                           : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-teal-600'
                       }`}
                     >
                       {city.name}
-                      {cityIncompatible ? ' (hors zone ce jour)' : ''}
+                      {cityIncompatible
+                        ? ' (hors zone ce jour)'
+                        : isUnreadyCity
+                        ? ' · Bientôt disponible'
+                        : ''}
                     </button>
                   );
                 })}
@@ -2195,6 +2224,18 @@ export function ExplorerView({
               </div>
             </div>
 
+            {selectedCityReadiness && !selectedCityReadiness.bookable && (
+              <div
+                role="status"
+                className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs sm:text-sm text-amber-950 dark:text-amber-200 space-y-1"
+              >
+                <p className="font-bold">Bientôt disponible — Ville en cours de recensement</p>
+                <p className="text-xs text-amber-900 dark:text-amber-300">
+                  {selectedCityReadiness.reasonText}
+                </p>
+              </div>
+            )}
+
             {isAbidjanTransportFallback && (
               <div
                 role="status"
@@ -2321,11 +2362,14 @@ export function ExplorerView({
                                 </strong>
                               </span>
                               <ListingTrustBadge
+                                item={item}
                                 variant={
                                   isAmaroAssistance
                                     ? 'amaro_accompaniment'
                                     : isPartnerVerified
                                     ? 'partner_verified'
+                                    : item.dataOrigin === 'pending_verification'
+                                    ? 'pending_provider_validation'
                                     : 'directory_unverified'
                                 }
                               />
@@ -2492,6 +2536,27 @@ export function ExplorerView({
                                       {geoCardCompat.reason}
                                     </p>
                                   )}
+                                </div>
+                              );
+                            }
+
+                            const itemCityReadiness = evaluateCityBookability(
+                              item.countryCode || selectedCountryCode,
+                              item.cityId,
+                              catalogue
+                            );
+                            if (!itemCityReadiness.bookable) {
+                              return (
+                                <div className="space-y-1">
+                                  <button
+                                    type="button"
+                                    disabled
+                                    title={itemCityReadiness.reasonText}
+                                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 rounded-xl cursor-not-allowed"
+                                  >
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Bientôt disponible</span>
+                                  </button>
                                 </div>
                               );
                             }
@@ -2915,6 +2980,15 @@ export function ExplorerView({
         arrivalFlightTime={activeFolderArrivalFlightTime}
         returnFlightTime={activeFolderReturnFlightTime}
         isFolderReadOnly={isFolderReadOnly}
+        cityBookability={
+          detailItem
+            ? evaluateCityBookability(
+                detailItem.countryCode || selectedCountryCode,
+                detailItem.cityId,
+                catalogue
+              )
+            : null
+        }
         onOpenJourneyTab={onOpenJourneyTab}
         onClose={() => {
           setDetailItem(null);
@@ -3087,7 +3161,7 @@ export function ExplorerView({
                           setActionCheckOutDate(addDaysIso(next, 1));
                         }
                       } else {
-                        const nextMatrix = getDayTimeSlotMatrix({
+                        const nextAvailable = getAvailableTimeSlotsForDay({
                           existingItems: plannedItems,
                           date: next,
                           cityId: selectedItemForAction.item.cityId,
@@ -3101,7 +3175,7 @@ export function ExplorerView({
                           serviceId: selectedItemForAction.item.id,
                           serviceTitle: selectedItemForAction.item.title,
                         });
-                        const firstFree = nextMatrix.find((s) => s.available)?.startTime || '';
+                        const firstFree = nextAvailable[0]?.startTime || '';
                         setActionTime(firstFree);
                       }
                     }}

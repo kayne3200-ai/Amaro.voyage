@@ -1,4 +1,9 @@
-import type { JourneyItemDoc, ServiceCategory, TransportScope } from '../types/amaro';
+import type {
+  JourneyItemDoc,
+  ReservationDoc,
+  ServiceCategory,
+  TransportScope,
+} from '../types/amaro';
 
 export function toMinutes(hhmm: string): number {
   const [hStr, mStr] = (hhmm || '09:00').split(':');
@@ -472,6 +477,52 @@ export function getAvailableTimeSlotsForDay(params: {
   return getDayTimeSlotMatrix(params)
     .filter((slot) => slot.available)
     .map(({ startTime, endTime, label }) => ({ startTime, endTime, label }));
+}
+
+export function mergeOccupiedReservationsIntoItems(
+  existingItems: JourneyItemDoc[],
+  reservations: ReservationDoc[] = [],
+  folderId?: string,
+  excludeReservationId?: string
+): JourneyItemDoc[] {
+  if (!reservations || reservations.length === 0) return existingItems;
+  const merged = [...existingItems];
+  for (const r of reservations) {
+    if (excludeReservationId && r.id === excludeReservationId) continue;
+    if (folderId && r.folderId && r.folderId !== folderId) continue;
+    if (['cancelled', 'refunded', 'rejected'].includes(r.status)) continue;
+    const alreadyInItems = merged.some(
+      (it) =>
+        it.serviceId === r.serviceId &&
+        it.date === r.scheduledDate &&
+        it.startTime === r.scheduledTime
+    );
+    if (alreadyInItems) continue;
+    const dur = r.category === 'accommodation' ? 120 : 60;
+    merged.push({
+      id: `occ-res-${r.id}`,
+      folderId: r.folderId || folderId || '',
+      ownerId: r.clientId || '',
+      serviceId: r.serviceId,
+      serviceTitle: r.serviceTitle,
+      providerId: r.providerId,
+      category: r.category,
+      cityId: r.cityId,
+      date: r.scheduledDate,
+      startTime: r.scheduledTime,
+      endTime: fromMinutes(toMinutes(r.scheduledTime) + dur),
+      durationMinutes: dur,
+      estimatedCost: Number(r.totalAmount || 0),
+      currency: r.currency || 'XOF',
+      stage: 'requested',
+      notes: '',
+      ...(r.checkOutDate ? { checkOutDate: r.checkOutDate } : {}),
+      ...(r.transportScope ? { transportScope: r.transportScope } : {}),
+      ...(r.pickupLocation ? { pickupLocation: r.pickupLocation } : {}),
+      ...(r.dropoffLocation ? { dropoffLocation: r.dropoffLocation } : {}),
+    });
+  }
+  return merged;
 }
 
 /**

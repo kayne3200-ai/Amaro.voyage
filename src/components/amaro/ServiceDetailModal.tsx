@@ -35,7 +35,7 @@ import type {
 import {
   checkDayGeographicCompatibility,
   checkTransportCoverageConflict,
-  getDayTimeSlotMatrix,
+  getAvailableTimeSlotsForDay,
   validateCandidateSlotTime,
 } from '../../lib/scheduleSlotHelper';
 import { EDITORIAL_IMAGES, resolveItemEditorialImage } from '../../data/editorialMedia';
@@ -67,6 +67,7 @@ import {
   validateDateWithinStayOrFuture,
   validateStayDates,
 } from '../../lib/formValidation';
+import type { CityBookabilityStatus } from '../../lib/cityReadinessHelper';
 
 const STANDING_LABELS: Record<StandingLevel, string> = {
   luxe: '5★ Luxe & Prestige International',
@@ -120,6 +121,7 @@ interface ServiceDetailModalProps {
   arrivalFlightTime?: string;
   returnFlightTime?: string;
   isFolderReadOnly?: boolean;
+  cityBookability?: CityBookabilityStatus | null;
   onOpenJourneyTab?: () => void;
   onClose: () => void;
   onAddToJourney: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void | Promise<boolean | void>;
@@ -152,6 +154,7 @@ export function ServiceDetailModal({
   arrivalFlightTime,
   returnFlightTime,
   isFolderReadOnly = false,
+  cityBookability = null,
   onOpenJourneyTab,
   onClose,
   onAddToJourney,
@@ -198,9 +201,9 @@ export function ServiceDetailModal({
     [item, providerOffers]
   );
 
-  const slotMatrix = useMemo(() => {
+  const availableSlots = useMemo(() => {
     if (!item || item.category === 'accommodation') return [];
-    return getDayTimeSlotMatrix({
+    return getAvailableTimeSlotsForDay({
       existingItems: plannedItems,
       date: prefillDate,
       cityId: item.cityId,
@@ -223,11 +226,6 @@ export function ServiceDetailModal({
     arrivalFlightTime,
     returnFlightTime,
   ]);
-
-  const availableSlots = useMemo(
-    () => slotMatrix.filter((s) => s.available),
-    [slotMatrix]
-  );
 
   useEffect(() => {
     if (!item || item.category === 'accommodation') return;
@@ -356,7 +354,7 @@ export function ServiceDetailModal({
         : addDaysIso(initialDate, 1);
     setPrefillDate(initialDate);
     setPrefillCheckOutDate(initialCheckOut);
-    const initialMatrix = getDayTimeSlotMatrix({
+    const initialAvailable = getAvailableTimeSlotsForDay({
       existingItems: plannedItems,
       date: initialDate,
       cityId: item.cityId,
@@ -370,8 +368,7 @@ export function ServiceDetailModal({
       serviceId: item.id,
       serviceTitle: item.title,
     });
-    const firstValidSlot = initialMatrix.find((s) => s.available);
-    setPrefillTime(firstValidSlot?.startTime || '');
+    setPrefillTime(initialAvailable[0]?.startTime || '');
     if (resolvedOffers.length > 0) {
       const defaultQty =
         item.category === 'accommodation' ? getRecommendedMinRooms(initTravelers) : 1;
@@ -560,8 +557,11 @@ export function ServiceDetailModal({
     return c.valid ? null : c.error || null;
   }, [item.category, dropoffLocation]);
 
+  const isCityUnready = Boolean(cityBookability && !cityBookability.bookable);
+
   const canSubmitSelection =
     !isFolderReadOnly &&
+    !isCityUnready &&
     !sealedItemConflict &&
     !transportConflict &&
     geoCompat.compatible &&
@@ -675,11 +675,14 @@ export function ServiceDetailModal({
                 {item.department ? ` (${item.department})` : ''}
               </span>
               <ListingTrustBadge
+                item={item}
                 variant={
                   isAmaroAssistance
                     ? 'amaro_accompaniment'
                     : isPartnerVerified
                     ? 'partner_verified'
+                    : item.dataOrigin === 'pending_verification'
+                    ? 'pending_provider_validation'
                     : 'directory_unverified'
                 }
               />
@@ -1180,7 +1183,7 @@ export function ServiceDetailModal({
                           setPrefillCheckOutDate(addDaysIso(next, 1));
                         }
                       } else {
-                        const nextMatrix = getDayTimeSlotMatrix({
+                        const nextAvailable = getAvailableTimeSlotsForDay({
                           existingItems: plannedItems,
                           date: next,
                           cityId: item.cityId,
@@ -1194,8 +1197,7 @@ export function ServiceDetailModal({
                           serviceId: item.id,
                           serviceTitle: item.title,
                         });
-                        const nextFirstValid = nextMatrix.find((s) => s.available);
-                        setPrefillTime(nextFirstValid?.startTime || '');
+                        setPrefillTime(nextAvailable[0]?.startTime || '');
                       }
                     }}
                     className={`w-full min-h-[44px] px-2.5 py-1.5 font-mono tabular-nums bg-white dark:bg-slate-900 border rounded-lg disabled:opacity-70 disabled:cursor-not-allowed ${
@@ -1811,6 +1813,16 @@ export function ServiceDetailModal({
             </div>
           </div>
 
+          {isCityUnready && cityBookability && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Bientôt disponible — Réservations non encore ouvertes pour cette ville</p>
+                <p className="mt-0.5">{cityBookability.reasonText}</p>
+              </div>
+            </div>
+          )}
+
           {/* Action Buttons — Single CTA rule */}
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
             <button
@@ -1848,6 +1860,8 @@ export function ServiceDetailModal({
                 <span>
                   {isFolderReadOnly
                     ? 'Dossier réglé (verrouillé)'
+                    : isCityUnready
+                    ? 'Bientôt disponible'
                     : 'Ajouter à mon séjour'}
                 </span>
               </button>

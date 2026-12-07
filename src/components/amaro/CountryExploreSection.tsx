@@ -21,6 +21,7 @@ import {
 import type { CatalogueItem, CountryDefinition, LocaleCode } from '../../types/amaro';
 import { EDITORIAL_IMAGES } from '../../data/editorialMedia';
 import { CI_CITY_EDITORIAL_MEDIA } from '../../data/coteDivoireEditorialMedia';
+import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 
 interface CountryExploreSectionProps {
   country: CountryDefinition;
@@ -182,6 +183,7 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {country.cities.map((city) => {
               const cityItemCount = countryItems.filter((i) => i.cityId === city.id).length;
+              const cityReadiness = evaluateCityBookability(country.code, city.id, catalogue);
               const bjMeta =
                 country.code === 'BJ' && city.imageKey
                   ? EDITORIAL_IMAGES[city.imageKey]
@@ -213,6 +215,13 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
                       </div>
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+                    {!cityReadiness.bookable && (
+                      <div className="absolute top-3 left-3">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-400 text-slate-950">
+                          Bientôt disponible
+                        </span>
+                      </div>
+                    )}
                     <div className="absolute bottom-3 inset-x-3 text-white flex items-end justify-between gap-2">
                       <div>
                         <span className="text-xs font-medium text-amber-300 block">{city.region}</span>
@@ -227,16 +236,32 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
                   </div>
 
                   <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {locale === 'fr' ? city.summaryFr : city.summaryEn || city.summaryFr}
-                    </p>
+                    <div className="space-y-1.5">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {locale === 'fr' ? city.summaryFr : city.summaryEn || city.summaryFr}
+                      </p>
+                      {!cityReadiness.bookable && cityReadiness.missingCategories.length > 0 && (
+                        <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                          Manquant pour ouverture :{' '}
+                          {cityReadiness.missingCategories.map((m) => m.label).join(', ')}
+                        </p>
+                      )}
+                    </div>
 
                     <button
                       type="button"
                       onClick={() => onSelectCityFilter(city.id)}
-                      className="w-full min-h-[44px] px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-colors inline-flex items-center justify-center gap-1.5"
+                      className={`w-full min-h-[44px] px-3 py-1.5 text-xs font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 ${
+                        cityReadiness.bookable
+                          ? 'text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          : 'text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 hover:bg-amber-100'
+                      }`}
                     >
-                      <span>Voir le répertoire à {city.name}</span>
+                      <span>
+                        {cityReadiness.bookable
+                          ? `Voir le répertoire à ${city.name}`
+                          : `Bientôt disponible · Aperçu ${city.name}`}
+                      </span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -474,11 +499,9 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
                   </span>
                   <span className="text-emerald-700 dark:text-emerald-400 text-xs font-semibold flex items-center gap-1">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    {item.verificationStatus === 'to_confirm'
-                      ? 'À vérifier'
-                      : item.verificationStatus === 'partially_verified'
-                      ? 'Partiel'
-                      : 'Recensé'}
+                    {item.verificationStatus === 'verified'
+                      ? 'Vérifié'
+                      : 'Recensé, non vérifié'}
                   </span>
                 </div>
               </div>

@@ -1654,6 +1654,16 @@ service cloud.firestore {
               )
             ))
           || (existing().clientId == request.auth.uid
+            && existing().category == 'transport'
+            && existing().status == 'pending_provider'
+            && existing().paymentStatus == 'unpaid'
+            && (!('coordinationStatus' in existing()) || existing().coordinationStatus != 'confirmed')
+            && incoming().status == existing().status
+            && incoming().paymentStatus == existing().paymentStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'scheduledDate', 'scheduledTime', 'pickupLocation', 'dropoffLocation', 'updatedAt'
+            ]))
+          || (existing().clientId == request.auth.uid
             && incoming().status in ['awaiting_payment', 'cancelled']
             && incoming().paymentStatus == existing().paymentStatus
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'alternativeProposal', 'updatedAt']))

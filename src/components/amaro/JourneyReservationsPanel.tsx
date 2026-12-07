@@ -37,7 +37,10 @@ import {
   parseSelectedOffersJson,
   resolveServiceOffers,
 } from '../../lib/offerEngine';
-import { getDayTimeSlotMatrix } from '../../lib/scheduleSlotHelper';
+import {
+  getAvailableTimeSlotsForDay,
+  mergeOccupiedReservationsIntoItems,
+} from '../../lib/scheduleSlotHelper';
 import { compressReceiptImageToDataUrl } from '../../lib/imageUploadHelper';
 import { addDaysIso, getTodayIso, toSafeExternalUrl } from '../../lib/formValidation';
 import { IDENTITY_STATUS_META } from './IdentityVerificationModal';
@@ -129,6 +132,15 @@ interface JourneyReservationsPanelProps {
     requestedAlternativeServiceTitle?: string;
     reason?: string;
   }) => Promise<{ ok: boolean; message?: string; whatsappUrl?: string | null }>;
+  onClientUpdateTransportDetails?: (
+    reservationId: string,
+    payload: {
+      scheduledDate: string;
+      scheduledTime: string;
+      pickupLocation: string;
+      dropoffLocation: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSubmitTravelerReview?: (payload: {
     reservation: ReservationDoc;
     rating: number;
@@ -228,6 +240,7 @@ export function JourneyReservationsPanel({
   onRequestAlternativeItem,
   onClientUpdateReservationOffers,
   onRequestReservationModification,
+  onClientUpdateTransportDetails,
   onSubmitTravelerReview,
   onSendProviderThankYou,
   onOpenElectronicReceipt,
@@ -296,8 +309,14 @@ export function JourneyReservationsPanel({
         it.date === res.scheduledDate &&
         it.startTime === res.scheduledTime
     );
-    return getDayTimeSlotMatrix({
-      existingItems: folderItems,
+    const occupiedItems = mergeOccupiedReservationsIntoItems(
+      folderItems,
+      folderReservations,
+      res.folderId,
+      res.id
+    );
+    return getAvailableTimeSlotsForDay({
+      existingItems: occupiedItems,
       excludeItemId: matchingFolderItem?.id,
       date: targetDate,
       cityId: res.cityId,
@@ -310,7 +329,7 @@ export function JourneyReservationsPanel({
       openingHours: svc?.openingHours,
       serviceId: res.serviceId,
       serviceTitle: res.serviceTitle,
-    }).filter((s) => s.available);
+    });
   };
 
   if (!activeFolderExists) return null;
@@ -1305,9 +1324,32 @@ export function JourneyReservationsPanel({
                         </button>
                       )}
 
-                    {onRequestReservationModification &&
-                      !['confirmed', 'cancelled', 'refunded', 'rejected'].includes(res.status) &&
-                      res.paymentStatus !== 'succeeded' && (
+                    {(() => {
+                      const isTransportDirectEdit =
+                        res.category === 'transport' &&
+                        res.status === 'pending_provider' &&
+                        res.coordinationStatus !== 'confirmed' &&
+                        res.paymentStatus !== 'succeeded';
+                      const isTransportConfirmedPostRequest =
+                        res.category === 'transport' &&
+                        !isTransportDirectEdit &&
+                        !['cancelled', 'refunded', 'rejected'].includes(res.status) &&
+                        res.paymentStatus !== 'succeeded';
+                      const canShowModifyAction =
+                        (isTransportDirectEdit &&
+                          Boolean(
+                            onClientUpdateTransportDetails || onRequestReservationModification
+                          )) ||
+                        (isTransportConfirmedPostRequest &&
+                          Boolean(onRequestReservationModification)) ||
+                        (res.category !== 'transport' &&
+                          Boolean(onRequestReservationModification) &&
+                          !['confirmed', 'cancelled', 'refunded', 'rejected'].includes(
+                            res.status
+                          ) &&
+                          res.paymentStatus !== 'succeeded');
+                      if (!canShowModifyAction) return null;
+                      return (
                         <button
                           type="button"
                           onClick={() => {
@@ -1346,12 +1388,17 @@ export function JourneyReservationsPanel({
                           <span>
                             {editingModReqResId === res.id
                               ? 'Fermer la modification'
-                              : res.status === 'accepted' || res.status === 'awaiting_payment'
+                              : isTransportDirectEdit
+                              ? 'Modifier date / heure / trajet'
+                              : isTransportConfirmedPostRequest ||
+                                res.status === 'accepted' ||
+                                res.status === 'awaiting_payment'
                               ? 'Demander une modification'
                               : 'Modifier dates / trajet / prestataire'}
                           </span>
                         </button>
-                      )}
+                      );
+                    })()}
 
                     {onRequestInterpreterChange &&
                       res.category === 'translation' &&
@@ -1475,7 +1522,7 @@ export function JourneyReservationsPanel({
                   )}
 
                   {editingModReqResId === res.id &&
-                    onRequestReservationModification &&
+                    (onClientUpdateTransportDetails || onRequestReservationModification) &&
                     (() => {
                       const availableSlotsForMod =
                         res.category === 'accommodation'
@@ -1488,8 +1535,20 @@ export function JourneyReservationsPanel({
                           c.status === 'published' &&
                           c.id !== res.serviceId
                       );
+                      const isTransportDirectEdit =
+                        res.category === 'transport' &&
+                        res.status === 'pending_provider' &&
+                        res.coordinationStatus !== 'confirmed' &&
+                        res.paymentStatus !== 'succeeded';
+                      const isDirectTransportSave =
+                        isTransportDirectEdit &&
+                        Boolean(onClientUpdateTransportDetails) &&
+                        !modReqAltServiceId;
                       const isAcceptedStatus =
-                        res.status === 'accepted' || res.status === 'awaiting_payment';
+                        res.coordinationStatus === 'confirmed' ||
+                        res.status === 'accepted' ||
+                        res.status === 'awaiting_payment' ||
+                        res.status === 'confirmed';
                       const canSubmitModReq =
                         modReqBusyId !== res.id &&
                         Boolean(modReqDate) &&
@@ -1504,6 +1563,29 @@ export function JourneyReservationsPanel({
                             if (!canSubmitModReq) return;
                             setModReqBusyId(res.id);
                             try {
+                              if (isDirectTransportSave && onClientUpdateTransportDetails) {
+                                const directResp = await onClientUpdateTransportDetails(res.id, {
+                                  scheduledDate: modReqDate,
+                                  scheduledTime: modReqTime,
+                                  pickupLocation: modReqPickup.trim(),
+                                  dropoffLocation: modReqDropoff.trim(),
+                                });
+                                setModReqFeedbackByRes((prev) => ({
+                                  ...prev,
+                                  [res.id]: {
+                                    ok: directResp.ok,
+                                    message: directResp.ok
+                                      ? 'Date, horaire et trajet du transport mis à jour.'
+                                      : directResp.error ||
+                                        'Impossible de mettre à jour ce transport.',
+                                  },
+                                }));
+                                if (directResp.ok) {
+                                  setEditingModReqResId(null);
+                                }
+                                return;
+                              }
+                              if (!onRequestReservationModification) return;
                               const chosenAlt = alternativeCandidates.find(
                                 (c) => c.id === modReqAltServiceId
                               );
@@ -1555,14 +1637,22 @@ export function JourneyReservationsPanel({
                         >
                           <div className="space-y-1">
                             <p className="font-bold text-slate-900 dark:text-white">
-                              {isAcceptedStatus
-                                ? 'Demande de modification (réservation déjà acceptée par l’établissement)'
+                              {isDirectTransportSave
+                                ? 'Modifier la date, l’heure et le trajet de votre transport'
+                                : isAcceptedStatus
+                                ? 'Demande de modification (réservation déjà confirmée ou acceptée)'
                                 : 'Demander une modification avant confirmation & paiement'}
                             </p>
-                            {isAcceptedStatus && (
-                              <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
-                                Cette réservation a déjà été acceptée par le prestataire : elle ne sera pas modifiée silencieusement. Cette demande déclenche une re-validation avec l’établissement sans modifier votre paiement actuel.
+                            {isDirectTransportSave ? (
+                              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                                Tant que l’équipe AMARO n’a pas confirmé ce transport, vous pouvez modifier directement la date, l’heure et le trajet sans impact sur votre tarif.
                               </p>
+                            ) : (
+                              isAcceptedStatus && (
+                                <p className="text-amber-900 dark:text-amber-200 leading-relaxed">
+                                  Cette réservation a déjà été confirmée ou acceptée : elle ne sera pas modifiée directement. Cette demande est transmise à AMARO pour validation sans modifier votre paiement actuel.
+                                </p>
+                              )
                             )}
                           </div>
 
@@ -1708,19 +1798,21 @@ export function JourneyReservationsPanel({
                               </div>
                             )}
 
-                          <div>
-                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                              Précision pour le prestataire / AMARO
-                            </label>
-                            <textarea
-                              rows={2}
-                              maxLength={400}
-                              value={modReqReason}
-                              onChange={(e) => setModReqReason(e.target.value)}
-                              placeholder="Ex : vol avancé d’une heure, demande de chambre communicante..."
-                              className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
-                            />
-                          </div>
+                          {!isDirectTransportSave && (
+                            <div>
+                              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                Précision pour le prestataire / AMARO
+                              </label>
+                              <textarea
+                                rows={2}
+                                maxLength={400}
+                                value={modReqReason}
+                                onChange={(e) => setModReqReason(e.target.value)}
+                                placeholder="Ex : vol avancé d’une heure, demande de chambre communicante..."
+                                className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                              />
+                            </div>
+                          )}
 
                           <div className="flex flex-wrap items-center gap-2">
                             <button
@@ -1729,7 +1821,9 @@ export function JourneyReservationsPanel({
                               className="min-h-[44px] px-4 py-2 font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl disabled:opacity-45"
                             >
                               {modReqBusyId === res.id
-                                ? 'Envoi en cours...'
+                                ? 'Enregistrement...'
+                                : isDirectTransportSave
+                                ? 'Enregistrer la modification'
                                 : 'Envoyer la demande de modification'}
                             </button>
                             <button
