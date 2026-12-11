@@ -12,6 +12,7 @@ import {
   Minus,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Star,
@@ -45,6 +46,7 @@ import { compressReceiptImageToDataUrl } from '../../lib/imageUploadHelper';
 import { addDaysIso, getTodayIso, toSafeExternalUrl } from '../../lib/formValidation';
 import { IDENTITY_STATUS_META } from './IdentityVerificationModal';
 import { NumericField } from './NumericField';
+import { TravelerVoucherModal } from './TravelerVoucherModal';
 
 export interface OnlinePaymentGatewayClientStatus {
   configured: boolean;
@@ -264,6 +266,7 @@ export function JourneyReservationsPanel({
   onNotify,
 }: JourneyReservationsPanelProps) {
   const [busyReservationId, setBusyReservationId] = useState<string | null>(null);
+  const [voucherModalRes, setVoucherModalRes] = useState<ReservationDoc | null>(null);
   const [resPayMethodByRes, setResPayMethodByRes] = useState<Record<string, string>>({});
   const [resTxRefByRes, setResTxRefByRes] = useState<Record<string, string>>({});
   const [resPhoneByRes, setResPhoneByRes] = useState<Record<string, string>>({});
@@ -529,7 +532,7 @@ export function JourneyReservationsPanel({
             {recalcPreview && (
               <div className="p-4 rounded-xl bg-white dark:bg-slate-950 border border-amber-300 dark:border-amber-700 space-y-2.5">
                 <p className="font-bold text-slate-900 dark:text-white">
-                  Résumé Avant / Après (Amaro Journey Brain) :
+                  Résumé Avant / Après :
                 </p>
                 <p className="text-slate-700 dark:text-slate-300">{recalcPreview.summaryFr}</p>
                 <p className="font-mono">
@@ -873,19 +876,29 @@ export function JourneyReservationsPanel({
                             Reçu électronique officiel AMARO disponible (paiement confirmé)
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          disabled={loadingReceiptId === res.id}
-                          onClick={() => void onOpenElectronicReceipt(res)}
-                          className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>
-                            {loadingReceiptId === res.id
-                              ? 'Vérification...'
-                              : 'Afficher / Télécharger PDF'}
-                          </span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setVoucherModalRes(res)}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold text-[#0B192C] bg-amber-300 hover:bg-amber-200 rounded-xl transition-colors"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>Pass QR</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={loadingReceiptId === res.id}
+                            onClick={() => void onOpenElectronicReceipt(res)}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>
+                              {loadingReceiptId === res.id
+                                ? 'Vérification...'
+                                : 'Afficher / Télécharger PDF'}
+                            </span>
+                          </button>
+                        </div>
                       </>
                     ) : (
                       <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
@@ -2392,6 +2405,11 @@ export function JourneyReservationsPanel({
           )}
         </div>
       </section>
+
+      <TravelerVoucherModal
+        reservation={voucherModalRes}
+        onClose={() => setVoucherModalRes(null)}
+      />
     </div>
   );
 }

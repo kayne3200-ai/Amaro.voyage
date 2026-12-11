@@ -15,11 +15,14 @@ import {
   validateHumanName,
 } from '../../lib/formValidation';
 
+import type { LocaleCode } from '../../types/amaro';
+
 export interface AuthModalProps {
   onClose: () => void;
   onSuccessMessage: (msg: string) => void;
   initialReferralCode?: string | null;
   onSubmitReferralCode?: (code: string) => void;
+  locale?: LocaleCode;
 }
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -52,7 +55,9 @@ export function AuthModal({
   onSuccessMessage,
   initialReferralCode = null,
   onSubmitReferralCode,
+  locale = 'fr',
 }: AuthModalProps) {
+  const isEn = locale === 'en';
   const [mode, setMode] = useState<AuthMode>('signin');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -213,20 +218,28 @@ export function AuthModal({
                 className="font-display text-lg font-bold text-slate-900 dark:text-white"
               >
                 {mode === 'signin'
-                  ? 'Connexion à AMARO.VOYAGE'
+                  ? isEn
+                    ? 'Sign in to AMARO.VOYAGE'
+                    : 'Connexion à AMARO.VOYAGE'
                   : mode === 'signup'
-                  ? 'Créer un compte voyageur ou prestataire'
+                  ? isEn
+                    ? 'Create a traveler or partner account'
+                    : 'Créer un compte voyageur ou prestataire'
+                  : isEn
+                  ? 'Reset my password'
                   : 'Réinitialiser mon mot de passe'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Gratuit · Vos choix déjà préparés sont conservés automatiquement.
+                {isEn
+                  ? 'Free · Your prepared itinerary choices are automatically preserved.'
+                  : 'Gratuit · Vos choix déjà préparés sont conservés automatiquement.'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fermer"
+            aria-label={isEn ? 'Close' : 'Fermer'}
             className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white"
           >
             <X className="w-5 h-5" />
@@ -250,7 +263,7 @@ export function AuthModal({
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              Se connecter
+              {isEn ? 'Sign in' : 'Se connecter'}
             </button>
             <button
               type="button"
@@ -266,7 +279,7 @@ export function AuthModal({
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              Créer un compte
+              {isEn ? 'Sign up' : 'Créer un compte'}
             </button>
             <button
               type="button"
@@ -282,7 +295,7 @@ export function AuthModal({
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              Mot de passe
+              {isEn ? 'Password' : 'Mot de passe'}
             </button>
           </div>
 
@@ -295,16 +308,18 @@ export function AuthModal({
                 className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-xl transition-colors disabled:opacity-50"
               >
                 <LogIn className="w-4 h-4 text-[#C56E33]" />
-                <span>Continuer en 1 clic avec Google</span>
+                <span>{isEn ? 'Continue in 1 click with Google' : 'Continuer en 1 clic avec Google'}</span>
               </button>
 
               <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
-                Ouvert depuis WhatsApp ou TikTok ? Si Google ne s’ouvre pas, connectez-vous simplement par e-mail ci-dessous.
+                {isEn
+                  ? 'Opened inside WhatsApp or TikTok? If Google popup is blocked, simply sign in by e-mail below.'
+                  : 'Ouvert depuis WhatsApp ou TikTok ? Si Google ne s’ouvre pas, connectez-vous simplement par e-mail ci-dessous.'}
               </p>
 
               <div className="flex items-center gap-3 text-xs text-slate-400">
                 <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
-                <span>ou par e-mail</span>
+                <span>{isEn ? 'or by e-mail' : 'ou par e-mail'}</span>
                 <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
               </div>
             </>

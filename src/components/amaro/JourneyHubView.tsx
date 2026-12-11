@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Edit3,
   FolderPlus,
   Lock,
@@ -84,7 +85,9 @@ import {
   stripPiiForPublicCarnet,
 } from '../../lib/scheduleSlotHelper';
 import { ContactAmaroBlock } from './ContactAmaroBlock';
+import { FolderMessagesPanel } from './FolderMessagesPanel';
 import { IdentityVerificationModal } from './IdentityVerificationModal';
+import { buildTripIcsContent, downloadIcsFile } from '../../lib/travelExports';
 import type { LegalDocKey } from './LegalAndCharterModal';
 import type { OfflineTravelSnapshot } from '../../lib/offlineTravelVault';
 import { NumericField } from './NumericField';
@@ -3710,7 +3713,7 @@ export function JourneyHubView({
           <div className="no-print p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-2xl space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-rose-900 dark:text-rose-300">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Conflit détecté par Amaro Journey Brain</span>
+              <span>Point d’attention sur votre programme</span>
             </div>
             {Array.from(new Set(lastBrainDiagnostic.conflicts)).map((c, idx) => (
               <p key={`c-${idx}`} className="text-xs text-rose-800 dark:text-rose-200 font-medium">
@@ -4190,6 +4193,15 @@ export function JourneyHubView({
         />
       )}
 
+      {activeFolder && subTab === 'agenda' && (
+        <FolderMessagesPanel
+          folderId={activeFolder.id}
+          folderTitle={activeFolder.title}
+          viewerRole="client"
+          locale={locale}
+        />
+      )}
+
       {activeFolder && subTab === 'agenda' && showAdvancedLifecycle && (
         <>
           <section className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-5">
@@ -4197,7 +4209,7 @@ export function JourneyHubView({
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <Wallet className="w-4 h-4" />
-                  <span>Amaro Budget Guardian · Transparence Financière Stricte</span>
+                  <span>Suivi budgétaire · Transparence Financière</span>
                 </div>
                 <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
                   Suivi Budgétaire en 7 Indicateurs ({budgetBreakdown.targetCur})
@@ -4529,7 +4541,7 @@ export function JourneyHubView({
                   </span>
                   <div>
                     <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                      Agenda Électronique Automatique (Amaro Journey Brain)
+                      Programme jour par jour
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
                       Synchronisation automatique de vos étapes par jour, horaires et ville d'hébergement.
@@ -4540,11 +4552,33 @@ export function JourneyHubView({
                   Règles harmonisées : max {countrySetting?.maxVisitsCityChangeDay ?? 1} visite un jour de changement de ville · max {countrySetting?.maxVisitsSameCityDay ?? 2} visites/jour sans changement de ville · temps libre préservé chaque jour.
                 </p>
               </div>
-              {activeTransportProvider && (
-                <div className="px-3.5 py-2 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-xl text-xs text-teal-900 dark:text-teal-300">
-                  Transporteur principal du dossier : <strong>{activeTransportProvider.title}</strong>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {activeTransportProvider && (
+                  <div className="px-3.5 py-2 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 rounded-xl text-xs text-teal-900 dark:text-teal-300">
+                    Transporteur principal du dossier : <strong>{activeTransportProvider.title}</strong>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cityMap = Object.fromEntries(
+                      currentCountry.cities.map((c) => [c.id, c.name])
+                    );
+                    const ics = buildTripIcsContent({
+                      folderTitle: activeFolder.title,
+                      countryName: currentCountry.nameFr,
+                      items: folderItems,
+                      reservations: folderReservations,
+                      cityNameById: cityMap,
+                    });
+                    downloadIcsFile(`amaro-${activeFolder.title || activeFolder.id}.ics`, ics);
+                  }}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-teal-600 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                  <span>Exporter mon agenda (.ics)</span>
+                </button>
+              </div>
             </div>
 
             {groupedDays.length === 0 ? (
@@ -5379,14 +5413,36 @@ export function JourneyHubView({
                     : 'Le partage public de votre carnet sera disponible une fois votre séjour terminé.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-teal-700 text-white"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Télécharger mon carnet (PDF)</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cityMap = Object.fromEntries(
+                      currentCountry.cities.map((c) => [c.id, c.name])
+                    );
+                    const ics = buildTripIcsContent({
+                      folderTitle: activeFolder.title,
+                      countryName: currentCountry.nameFr,
+                      items: folderItems,
+                      reservations: folderReservations,
+                      cityNameById: cityMap,
+                    });
+                    downloadIcsFile(`amaro-${activeFolder.title || activeFolder.id}.ics`, ics);
+                  }}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100"
+                >
+                  <Download className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                  <span>Agenda (.ics)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-teal-700 text-white"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Télécharger mon carnet (PDF)</span>
+                </button>
+              </div>
             </div>
 
             {isCarnetFinished && onSharePublicCarnet && (
@@ -5775,6 +5831,12 @@ export function JourneyHubView({
               : undefined
           }
           onNotify={onNotify}
+        />
+        <FolderMessagesPanel
+          folderId={activeFolder.id}
+          folderTitle={activeFolder.title}
+          viewerRole="client"
+          locale={locale}
         />
         <ContactAmaroBlock
           countrySetting={countrySetting}

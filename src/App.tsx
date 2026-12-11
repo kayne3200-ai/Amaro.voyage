@@ -6651,6 +6651,7 @@ function AmaroPlatform() {
               culturalStories={approvedStories}
               countrySetting={countrySetting}
               isSignedIn={Boolean(authUser)}
+              authUserUid={authUser?.uid || null}
               smartJourneyCtaLabel={smartJourneyCtaLabel}
               onRequireSignIn={handleSignIn}
               onOpenJourneyTab={() => {
@@ -7095,6 +7096,7 @@ function AmaroPlatform() {
       <Suspense fallback={null}>
         {showAuthModal && (
           <AuthModal
+            locale={locale}
             onClose={() => setShowAuthModal(false)}
             onSuccessMessage={(msg) => showToast(msg)}
             initialReferralCode={activeReferralCode}

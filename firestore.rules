@@ -1325,6 +1325,14 @@ service cloud.firestore {
           (isAdmin() && (incoming().ownerId == request.auth.uid || incoming().ownerId == 'manual_concierge' || exists(/databases/$(database)/documents/providers/$(incoming().providerId))))
           || (
             incoming().ownerId == request.auth.uid
+            && incoming().providerId.matches('^prv-ref-[a-zA-Z0-9_-]+$')
+            && !('isSacredOrCeremonial' in incoming() && incoming().isSacredOrCeremonial == true)
+            && incoming().status == 'draft'
+            && incoming().dataOrigin == 'pending_verification'
+            && (!('verificationStatus' in incoming()) || incoming().verificationStatus in ['unverified', 'to_confirm'])
+          )
+          || (
+            incoming().ownerId == request.auth.uid
             && !('isSacredOrCeremonial' in incoming() && incoming().isSacredOrCeremonial == true)
             && get(/databases/$(database)/documents/providers/$(incoming().providerId)).data.ownerId == request.auth.uid
             && get(/databases/$(database)/documents/providers/$(incoming().providerId)).data.verificationStatus == 'verified'

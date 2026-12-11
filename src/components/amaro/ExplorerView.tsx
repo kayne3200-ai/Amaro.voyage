@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   BookOpen,
   Building2,
   CalendarPlus,
@@ -15,13 +16,16 @@ import {
   Eye,
   EyeOff,
   Globe,
+  Heart,
   Languages,
   Landmark,
+  Map as MapIcon,
   MapPin,
   Minus,
   Plus,
   Scale,
   ShieldCheck,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -112,6 +116,12 @@ import {
   evaluateCityBookability,
   evaluateCountryCitiesBookability,
 } from '../../lib/cityReadinessHelper';
+import { DestinationMapExplorer } from './DestinationMapExplorer';
+import {
+  loadFavoriteIds,
+  subscribeFavorites,
+  toggleFavoriteId,
+} from '../../lib/favoritesVault';
 
 interface RateInfo {
   rates: Record<'EUR' | 'XOF' | 'USD', number>;
@@ -157,6 +167,7 @@ interface ExplorerViewProps {
   culturalStories: CulturalStoryDoc[];
   countrySetting: SystemSettingDoc | null;
   isSignedIn: boolean;
+  authUserUid?: string | null;
   smartJourneyCtaLabel: string;
   onRequireSignIn: () => void;
   onOpenJourneyTab: () => void;
@@ -291,6 +302,7 @@ export function ExplorerView({
   culturalStories,
   countrySetting,
   isSignedIn,
+  authUserUid = null,
   smartJourneyCtaLabel,
   onRequireSignIn,
   onOpenJourneyTab,
@@ -340,10 +352,43 @@ export function ExplorerView({
   const [languageFilter, setLanguageFilter] = useState<string>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'real_only' | DataOriginType>('real_only');
   const [maxBudgetXof, setMaxBudgetXof] = useState<string>('');
+  const [sortBy, setSortBy] = useState<
+    'recommended' | 'price_asc' | 'price_desc' | 'rating_desc'
+  >('recommended');
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
+    loadFavoriteIds(authUserUid)
+  );
+  const [showMapPanel, setShowMapPanel] = useState<boolean>(false);
   const [visibleLimit, setVisibleLimit] = useState<number>(24);
   const [ciHeroSlideIdx, setCiHeroSlideIdx] = useState<number>(0);
   const featuredTrackRef = useRef<HTMLDivElement | null>(null);
   const actionModalRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setFavoriteIds(loadFavoriteIds(authUserUid));
+    return subscribeFavorites(authUserUid, setFavoriteIds);
+  }, [authUserUid]);
+
+  const handleToggleFavorite = (serviceId: string) => {
+    const { ids } = toggleFavoriteId(serviceId, authUserUid);
+    setFavoriteIds(ids);
+  };
+
+  const reviewStatsByServiceId = useMemo(() => {
+    const map: Record<string, { sum: number; count: number; avg: number }> = {};
+    for (const rv of approvedReviews) {
+      if (rv.moderationStatus !== 'approved') continue;
+      if (!map[rv.serviceId]) {
+        map[rv.serviceId] = { sum: 0, count: 0, avg: 0 };
+      }
+      map[rv.serviceId].sum += Number(rv.rating) || 0;
+      map[rv.serviceId].count += 1;
+      map[rv.serviceId].avg =
+        Math.round((map[rv.serviceId].sum / map[rv.serviceId].count) * 10) / 10;
+    }
+    return map;
+  }, [approvedReviews]);
 
   // Detail modal & Accommodation comparator (up to 3 items)
   const [detailItem, setDetailItem] = useState<CatalogueItem | null>(null);
@@ -633,11 +678,36 @@ export function ExplorerView({
           return false;
         }
       }
+      if (favoritesOnly && !favoriteIds.includes(item.id)) {
+        return false;
+      }
       return true;
     };
 
-    const sortPartnersFirst = (itemsList: CatalogueItem[]) =>
+    const getNormalizedXof = (item: CatalogueItem): number | null => {
+      if (item.priceKnown === false || item.priceAmount <= 0) return null;
+      return convertCurrencyIndicative(item.priceAmount, item.currency, 'XOF', rateInfo?.rates);
+    };
+
+    const sortList = (itemsList: CatalogueItem[]) =>
       itemsList.sort((a, b) => {
+        if (sortBy === 'price_asc') {
+          const pa = getNormalizedXof(a);
+          const pb = getNormalizedXof(b);
+          if (pa === null && pb !== null) return 1;
+          if (pb === null && pa !== null) return -1;
+          if (pa !== null && pb !== null && pa !== pb) return pa - pb;
+        } else if (sortBy === 'price_desc') {
+          const pa = getNormalizedXof(a);
+          const pb = getNormalizedXof(b);
+          if (pa === null && pb !== null) return 1;
+          if (pb === null && pa !== null) return -1;
+          if (pa !== null && pb !== null && pa !== pb) return pb - pa;
+        } else if (sortBy === 'rating_desc') {
+          const ra = reviewStatsByServiceId[a.id]?.avg || 0;
+          const rb = reviewStatsByServiceId[b.id]?.avg || 0;
+          if (rb !== ra) return rb - ra;
+        }
         const aPartner =
           !isAmaroOwnAssistanceOffer(a) &&
           (a.dataOrigin === 'verified_partner' || Boolean(a.pilotConventionSigned))
@@ -662,14 +732,14 @@ export function ExplorerView({
       const abidjanList = catalogue.filter((item) => matchesFilters(item, 'abidjan'));
       if (abidjanList.length > 0) {
         return {
-          filteredItems: sortPartnersFirst(abidjanList),
+          filteredItems: sortList(abidjanList),
           isAbidjanTransportFallback: true,
         };
       }
     }
 
     return {
-      filteredItems: sortPartnersFirst(strictList),
+      filteredItems: sortList(strictList),
       isAbidjanTransportFallback: false,
     };
   }, [
@@ -685,6 +755,11 @@ export function ExplorerView({
     standingFilter,
     languageFilter,
     maxBudgetXof,
+    favoritesOnly,
+    favoriteIds,
+    sortBy,
+    rateInfo?.rates,
+    reviewStatsByServiceId,
   ]);
 
   const compareItems = useMemo(
@@ -1689,8 +1764,8 @@ export function ExplorerView({
                     {activeCountry.code === 'BJ'
                       ? t.hero.subtitle
                       : locale === 'fr'
-                      ? `Découvrez les hébergements vérifiés, la gastronomie locale, les sites patrimoniaux et les liaisons de transport répertoriés pour ${activeCountry.nameFr}. Planifiez votre séjour avec Journey Brain et voyagez en toute sérénité.`
-                      : `Discover verified accommodations, local gastronomy, heritage landmarks, and official transport across ${activeCountry.nameEn}. Coordinate your journey with Journey Brain.`}
+                      ? `Découvrez les hébergements vérifiés, la gastronomie locale, les sites patrimoniaux et les liaisons de transport répertoriés pour ${activeCountry.nameFr}. Composez un programme cohérent et voyagez en toute sérénité.`
+                      : `Discover verified accommodations, local gastronomy, heritage landmarks, and official transport across ${activeCountry.nameEn}. Coordinate your journey seamlessly.`}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button
@@ -1723,8 +1798,8 @@ export function ExplorerView({
                     {activeCountry.code === 'BJ'
                       ? t.hero.freeNote
                       : locale === 'fr'
-                      ? `Guide culturel, répertoire national de ${activeCountry.nameFr}, agenda Journey Brain, carnet électronique et numéros d’urgence 100 % gratuits.`
-                      : `Cultural guide, national directory of ${activeCountry.nameEn}, Journey Brain planner, digital logbook, and emergency contacts are 100% free.`}
+                      ? `Guide culturel, répertoire national de ${activeCountry.nameFr}, programme jour par jour, carnet de voyage et numéros d’urgence 100 % gratuits.`
+                      : `Cultural guide, national directory of ${activeCountry.nameEn}, day-by-day planner, digital logbook, and emergency contacts are 100% free.`}
                   </p>
                 </div>
 
@@ -1851,7 +1926,57 @@ export function ExplorerView({
                         : `Tourism & Service Catalog (${activeCountry.nameEn})`)}
                 </h2>
               </div>
+
+              {activeCountry.code === 'CI' && (
+                <button
+                  type="button"
+                  onClick={() => setShowMapPanel((v) => !v)}
+                  className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                    showMapPanel
+                      ? 'bg-[#0B192C] text-white border-[#0B192C] dark:bg-amber-400 dark:text-slate-950 dark:border-amber-400'
+                      : 'bg-white dark:bg-slate-900 border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600'
+                  }`}
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  <span>
+                    {showMapPanel
+                      ? locale === 'fr'
+                        ? 'Masquer la carte'
+                        : 'Hide map'
+                      : locale === 'fr'
+                      ? 'Voir sur la carte'
+                      : 'View on map'}
+                  </span>
+                </button>
+              )}
             </div>
+
+            {activeCountry.code === 'CI' && showMapPanel && (
+              <DestinationMapExplorer
+                compact
+                locale={locale}
+                catalogue={catalogue}
+                selectedCityId={selectedCityId}
+                onSelectCity={(cityId, cat) => {
+                  setSelectedCityId(cityId);
+                  if (cat === 'accommodation') {
+                    setSpace('accommodations');
+                    setSelectedCategory('accommodation');
+                  } else if (cat === 'transport') {
+                    setSpace('transports');
+                    setSelectedCategory('transport');
+                  } else if (cat === 'site') {
+                    setSpace('sites');
+                    setSelectedCategory('site');
+                  } else if (cat) {
+                    setSpace('services');
+                    setSelectedCategory(cat);
+                  }
+                  setShowMapPanel(false);
+                }}
+                onStartStayInCity={() => onOpenJourneyTab()}
+              />
+            )}
 
             {isAdmin && isAdminPreview && (
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -2067,8 +2192,8 @@ export function ExplorerView({
             id="catalogue-national"
             className="max-w-7xl mx-auto px-4 md:px-8 py-4 space-y-5"
           >
-            {/* Origin, Standing / Language & Budget Filter Bar */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {/* Origin, Standing / Language, Budget, Sort & Favorites Filter Bar */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
 
               <select
                 value={originFilter}
@@ -2144,6 +2269,37 @@ export function ExplorerView({
                 placeholder={`Plafond tarif connu (${activeCountry.currency})`}
                 className="min-h-[44px] px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl outline-none"
               />
+
+              <div className="relative flex items-center">
+                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as any)}
+                  aria-label="Trier les établissements"
+                  className="w-full min-h-[44px] pl-8 pr-3 py-2 text-xs sm:text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl outline-none"
+                >
+                  <option value="recommended">Tri : Recommandés AMARO</option>
+                  <option value="price_asc">Tri : Tarif croissant</option>
+                  <option value="price_desc">Tri : Tarif décroissant</option>
+                  <option value="rating_desc">Tri : Mieux notés</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={favoritesOnly}
+                onClick={() => setFavoritesOnly((v) => !v)}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap ${
+                  favoritesOnly
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-400'
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${favoritesOnly ? 'fill-white' : 'text-rose-500'}`} />
+                <span className="tabular-nums">
+                  {locale === 'fr' ? 'Mes favoris' : 'Favorites'} ({favoriteIds.length})
+                </span>
+              </button>
             </div>
 
             {/* Active Comparator Bar for Accommodations */}
@@ -2280,11 +2436,13 @@ export function ExplorerView({
                       ? partnerMarginPct
                       : directoryMarginPct;
                     const isCompared = compareIds.includes(item.id);
+                    const isFav = favoriteIds.includes(item.id);
+                    const ratingStats = reviewStatsByServiceId[item.id];
 
                     return (
                       <article
                         key={item.id}
-                        className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between"
+                        className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
                       >
                         <div>
                           {/* Visual Header */}
@@ -2332,14 +2490,34 @@ export function ExplorerView({
                                 </span>
                               </div>
                             )}
-                            {isAdmin && item.status !== 'published' && (
-                              <div className="absolute top-2.5 right-2.5">
+                            <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                              {isAdmin && item.status !== 'published' && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold bg-rose-900/90 text-white border border-rose-500/40">
                                   <EyeOff className="w-3 h-3" />
                                   <span>Masquée ({item.status})</span>
                                 </span>
-                              </div>
-                            )}
+                              )}
+                              <button
+                                type="button"
+                                aria-pressed={isFav}
+                                aria-label={
+                                  isFav
+                                    ? `Retirer ${item.title} des favoris`
+                                    : `Enregistrer ${item.title} en favori`
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleFavorite(item.id);
+                                }}
+                                className={`min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full border backdrop-blur-xs transition-colors ${
+                                  isFav
+                                    ? 'bg-rose-600 text-white border-rose-500'
+                                    : 'bg-black/55 text-white border-white/20 hover:bg-black/80'
+                                }`}
+                              >
+                                <Heart className={`w-4 h-4 ${isFav ? 'fill-white' : ''}`} />
+                              </button>
+                            </div>
                             <button
                               type="button"
                               onClick={() => setDetailItem(item)}
@@ -2375,9 +2553,20 @@ export function ExplorerView({
                               />
                             </div>
 
-                            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
-                              {item.title}
-                            </h3>
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                                {item.title}
+                              </h3>
+                              {ratingStats && (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-600 dark:text-amber-400 shrink-0 tabular-nums">
+                                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                                  <span>{ratingStats.avg}</span>
+                                  <span className="text-[11px] font-normal text-slate-400">
+                                    ({ratingStats.count})
+                                  </span>
+                                </span>
+                              )}
+                            </div>
 
                             <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                               <MapPin className="w-3.5 h-3.5 shrink-0" />
@@ -2998,6 +3187,8 @@ export function ExplorerView({
         }}
         onAddToJourney={handleDirectDetailAddToJourney}
         onRequestBooking={(it, prefill) => openActionModal(it, 'booking', prefill)}
+        isFavorite={detailItem ? favoriteIds.includes(detailItem.id) : false}
+        onToggleFavorite={(id) => handleToggleFavorite(id)}
         isAdmin={isAdmin}
         onAdminEdit={(it) => setAdminModalState({ isOpen: true, mode: 'edit', item: it })}
         onAdminToggleStatus={(it) => void handleQuickAdminToggleStatus(it)}
@@ -3089,13 +3280,13 @@ export function ExplorerView({
               <div className="space-y-1 min-w-0">
                 <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
                   {selectedItemForAction.mode === 'folder'
-                    ? 'Coordination Amaro Journey Brain'
+                    ? 'Ajout coordonné à votre dossier de voyage'
                     : selectedItemForAction.item.activationLevel === 'level_c_instant'
-                    ? 'Niveau C · Réservation sur stock confirmé (anti-double réservation)'
+                    ? 'Réservation sur disponibilité confirmée'
                     : selectedItemForAction.item.activationLevel === 'level_b_validation' ||
                       selectedItemForAction.item.dataOrigin === 'verified_partner'
-                    ? 'Niveau B · Validation prestataire partenaire pilote'
-                    : 'Demande de disponibilité contrôlée côté serveur'}
+                    ? 'Validation partenaire AMARO'
+                    : 'Demande de disponibilité contrôlée'}
                 </p>
                 <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
                   {selectedItemForAction.item.title}

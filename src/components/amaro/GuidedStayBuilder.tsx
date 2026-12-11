@@ -1485,6 +1485,15 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
           )}
         </div>
 
+        <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2 text-xs text-slate-600 dark:text-slate-300">
+          <summary className="cursor-pointer font-semibold text-slate-800 dark:text-slate-100 select-none">
+            Comment fonctionne la préparation en 5 étapes ?
+          </summary>
+          <p className="mt-1.5 leading-relaxed">
+            Renseignez d’abord vos dates, voyageurs et transport unique, choisissez ensuite un hébergement unique calé automatiquement sur vos nuits, complétez vos journées (tables, sites touristiques et services) puis vérifiez le récapitulatif final.
+          </p>
+        </details>
+
         {/* 5-Step Chronological Stepper */}
         <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
           {stepsMeta.map((st) => {

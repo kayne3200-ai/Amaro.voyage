@@ -8,12 +8,16 @@ import {
   Languages,
   CheckCircle2,
   HeartHandshake,
+  Heart,
   Star,
   ExternalLink,
   Minus,
   Plus,
   AlertTriangle,
   Camera,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
   Edit3,
   Eye,
   EyeOff,
@@ -68,6 +72,7 @@ import {
   validateStayDates,
 } from '../../lib/formValidation';
 import type { CityBookabilityStatus } from '../../lib/cityReadinessHelper';
+import { formatFriendlyCancellationSummary } from '../../lib/copyHumanizer';
 
 const STANDING_LABELS: Record<StandingLevel, string> = {
   luxe: '5★ Luxe & Prestige International',
@@ -126,6 +131,8 @@ interface ServiceDetailModalProps {
   onClose: () => void;
   onAddToJourney: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void | Promise<boolean | void>;
   onRequestBooking: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void | Promise<boolean | void>;
+  isFavorite?: boolean;
+  onToggleFavorite?: (serviceId: string) => void;
   isAdmin?: boolean;
   onAdminEdit?: (item: CatalogueItem) => void;
   onAdminToggleStatus?: (item: CatalogueItem) => void;
@@ -159,6 +166,8 @@ export function ServiceDetailModal({
   onClose,
   onAddToJourney,
   onRequestBooking,
+  isFavorite = false,
+  onToggleFavorite,
   isAdmin = false,
   onAdminEdit,
   onAdminToggleStatus,
@@ -193,6 +202,8 @@ export function ServiceDetailModal({
   const [acOnlyFilter, setAcOnlyFilter] = useState<boolean>(false);
   const [driverFilter, setDriverFilter] = useState<'all' | 'with_driver' | 'without_driver'>('all');
   const [detailImgError, setDetailImgError] = useState<boolean>(false);
+  const [activePhotoIdx, setActivePhotoIdx] = useState<number>(0);
+  const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
   const [restaurantBookingType, setRestaurantBookingType] = useState<'table_simple' | 'menu_fixe'>('table_simple');
   const [fixedMenuPrice, setFixedMenuPrice] = useState<number>(15000);
 
@@ -332,6 +343,8 @@ export function ServiceDetailModal({
       modalContainerRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
     setDetailImgError(false);
+    setActivePhotoIdx(0);
+    setLightboxOpen(false);
     setMinCapacityFilter('');
     setMaxPriceXofFilter('');
     setAcOnlyFilter(false);
@@ -393,7 +406,16 @@ export function ServiceDetailModal({
   if (!item) return null;
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
   const imgMeta = resolveItemEditorialImage(item);
-  const photoSrc = imgMeta.src;
+  const galleryUrls = Array.from(
+    new Set(
+      [
+        item.customPhotoUrl?.trim() || '',
+        ...(item.galleryPhotos || []).map((u) => (u || '').trim()),
+        imgMeta.src || '',
+      ].filter(Boolean)
+    )
+  );
+  const photoSrc = galleryUrls[activePhotoIdx] || imgMeta.src;
   const isPhotoVerified = Boolean(item.photoVerified && item.customPhotoUrl?.trim());
   const isAmaroAssistance = isAmaroOwnAssistanceOffer(item);
   const isPartnerVerified =
@@ -402,6 +424,14 @@ export function ServiceDetailModal({
   const itemReviews = approvedReviews.filter(
     (rv) => rv.serviceId === item.id && rv.moderationStatus === 'approved'
   );
+  const itemAverageRating =
+    itemReviews.length > 0
+      ? Math.round(
+          (itemReviews.reduce((acc, rv) => acc + (Number(rv.rating) || 0), 0) /
+            itemReviews.length) *
+            10
+        ) / 10
+      : null;
   const ed = item.siteEditorial;
   const effectiveActivationKey: PartnerActivationLevel =
     item.activationLevel ||
@@ -618,15 +648,16 @@ export function ServiceDetailModal({
         ref={modalContainerRef}
         className="w-full sm:max-w-3xl max-h-[92vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-2xl"
       >
-        {/* Top Photo Banner */}
-        <div className="relative h-56 sm:h-64 bg-slate-900 overflow-hidden">
+        {/* Top Photo Banner & Gallery Controls */}
+        <div className="relative h-60 sm:h-72 bg-slate-900 overflow-hidden">
           {photoSrc && !detailImgError ? (
             <img
               src={photoSrc}
               alt={item.title}
               referrerPolicy="no-referrer"
               onError={() => setDetailImgError(true)}
-              className="w-full h-full object-cover"
+              onClick={() => setLightboxOpen(true)}
+              className="w-full h-full object-cover cursor-zoom-in"
             />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#0B192C] to-slate-800 text-slate-300 p-6 text-center space-y-2">
@@ -660,20 +691,85 @@ export function ServiceDetailModal({
               </span>
             </div>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer la fiche détaillée"
-            className="absolute top-3 right-3 min-h-[44px] min-w-[44px] rounded-full bg-black/70 text-white flex items-center justify-center hover:bg-black"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="absolute top-3 right-3 flex items-center gap-2">
+            {photoSrc && !detailImgError && (
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(true)}
+                aria-label="Agrandir la photo"
+                className="min-h-[40px] min-w-[40px] rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            )}
+            {onToggleFavorite && (
+              <button
+                type="button"
+                aria-pressed={isFavorite}
+                onClick={() => onToggleFavorite(item.id)}
+                aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                className={`min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center transition-colors ${
+                  isFavorite
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-black/65 text-white hover:bg-black'
+                }`}
+              >
+                <Heart className={`w-4 h-4 ${isFavorite ? 'fill-white' : ''}`} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fermer la fiche détaillée"
+              className="min-h-[44px] min-w-[44px] rounded-full bg-black/70 text-white flex items-center justify-center hover:bg-black"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {galleryUrls.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailImgError(false);
+                  setActivePhotoIdx(
+                    (prev) => (prev - 1 + galleryUrls.length) % galleryUrls.length
+                  );
+                }}
+                aria-label="Photo précédente"
+                className="absolute left-3 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] rounded-full bg-black/60 hover:bg-black text-white flex items-center justify-center"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailImgError(false);
+                  setActivePhotoIdx((prev) => (prev + 1) % galleryUrls.length);
+                }}
+                aria-label="Photo suivante"
+                className="absolute right-3 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] rounded-full bg-black/60 hover:bg-black text-white flex items-center justify-center"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
           <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent text-white space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-xs text-teal-300 font-medium">
               <span>
                 {t.categories[item.category]} · <span className="capitalize">{item.cityId}</span>
                 {item.department ? ` (${item.department})` : ''}
               </span>
+              {itemAverageRating !== null && (
+                <span className="inline-flex items-center gap-1 font-bold text-amber-300 tabular-nums">
+                  <Star className="w-3.5 h-3.5 fill-amber-300" />
+                  <span>{itemAverageRating}/5</span>
+                  <span className="text-slate-300 font-normal">({itemReviews.length})</span>
+                </span>
+              )}
               <ListingTrustBadge
                 item={item}
                 variant={
@@ -692,6 +788,58 @@ export function ServiceDetailModal({
             </h2>
           </div>
         </div>
+
+        {/* Multi-photo thumbnail strip when multiple verified/declared photos exist */}
+        {galleryUrls.length > 1 && (
+          <div className="px-5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center gap-2 overflow-x-auto">
+            {galleryUrls.map((url, idx) => (
+              <button
+                key={`${url}-${idx}`}
+                type="button"
+                onClick={() => {
+                  setDetailImgError(false);
+                  setActivePhotoIdx(idx);
+                }}
+                className={`shrink-0 w-16 h-11 rounded-lg overflow-hidden border-2 transition-all ${
+                  idx === activePhotoIdx
+                    ? 'border-amber-400 opacity-100'
+                    : 'border-transparent opacity-60 hover:opacity-100'
+                }`}
+              >
+                <img
+                  src={url}
+                  alt={`${item.title} ${idx + 1}`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Lightbox Zoom Overlay */}
+        {lightboxOpen && photoSrc && !detailImgError && (
+          <div
+            onClick={() => setLightboxOpen(false)}
+            className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4"
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(false)}
+              aria-label="Fermer l’aperçu plein écran"
+              className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={photoSrc}
+              alt={item.title}
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-full max-h-[88vh] rounded-xl object-contain shadow-2xl"
+            />
+          </div>
+        )}
 
         <div className="p-5 sm:p-6 space-y-6">
           {isAdmin && (
@@ -1616,13 +1764,13 @@ export function ServiceDetailModal({
                         </div>
                       </div>
 
-                      {/* Category Specific Cancellation Policy */}
-                      <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900 text-xs text-amber-950 dark:text-amber-200 space-y-0.5">
+                      {/* Category Specific Cancellation Policy (clear traveler summary) */}
+                      <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900 text-xs text-amber-950 dark:text-amber-200 space-y-1">
                         <strong className="font-bold flex items-center gap-1.5">
                           <Info className="w-3.5 h-3.5 shrink-0" />
-                          <span>Règle d’annulation &amp; de présence ({item.category.toUpperCase()}) :</span>
+                          <span>{formatFriendlyCancellationSummary(item, locale)}</span>
                         </strong>
-                        <p className="leading-relaxed text-xs">
+                        <p className="leading-relaxed text-xs opacity-90">
                           {sched.cancellationRuleDescription}
                         </p>
                       </div>

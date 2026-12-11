@@ -15,6 +15,7 @@ interface ListingTrustBadgeProps {
     | 'id'
     | 'providerId'
     | 'dataOrigin'
+    | 'verificationStatus'
     | 'pilotConventionSigned'
     | 'activationLevel'
     | 'photoVerified'

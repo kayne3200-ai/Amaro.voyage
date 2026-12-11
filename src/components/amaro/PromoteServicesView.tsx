@@ -37,6 +37,7 @@ import {
   parseSelectedOffersJson,
 } from '../../lib/offerEngine';
 import { ListingTrustBadge } from './ListingTrustBadge';
+import { QuickSelfListingSection } from './QuickSelfListingSection';
 import type { LegalDocKey } from './LegalAndCharterModal';
 import {
   IDENTITY_STATUS_META,
@@ -636,6 +637,13 @@ export const PromoteServicesView: React.FC<PromoteServicesViewProps> = ({
           </div>
         </div>
       </section>
+
+      <QuickSelfListingSection
+        isSignedIn={isSignedIn}
+        cities={currentCountry.cities}
+        onRequireSignIn={onRequireSignIn}
+        onNotify={onNotify}
+      />
 
       {!isSignedIn ? (
         <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 text-center space-y-4">

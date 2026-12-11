@@ -29,7 +29,7 @@ import type {
   TravelerReviewDoc,
 } from '../../types/amaro';
 import { COTE_DIVOIRE_COUNTRY_DEF } from '../../data/coteDivoireCountryDef';
-import { CI_OFFICIAL_PUBLIC_DIRECTORIES } from '../../data/coteDivoireRegistry';
+import { COTE_DIVOIRE_PUBLIC_DIRECTORY } from '../../data/coteDivoireRegistry';
 import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 import {
   CI_CITY_EDITORIAL_MEDIA,
@@ -37,6 +37,8 @@ import {
   CI_HERO_CAROUSEL_SLIDES,
 } from '../../data/coteDivoireEditorialMedia';
 import { DiscoveriesFeedSection } from './DiscoveriesFeedSection';
+import { DestinationMapExplorer } from './DestinationMapExplorer';
+import { loadFavoriteIds, subscribeFavorites } from '../../lib/favoritesVault';
 
 interface CoteDivoireHomeShowcaseProps {
   locale: LocaleCode;
@@ -146,16 +148,25 @@ export function CoteDivoireHomeShowcase({
 }: CoteDivoireHomeShowcaseProps) {
   const ciCountry = COTE_DIVOIRE_COUNTRY_DEF;
   const isFr = locale !== 'en';
-  const effectiveCatalogue = catalogue && catalogue.length > 0 ? catalogue : CI_OFFICIAL_PUBLIC_DIRECTORIES;
+  const effectiveCatalogue = catalogue && catalogue.length > 0 ? catalogue : COTE_DIVOIRE_PUBLIC_DIRECTORY;
 
   // Hero carousel state (auto-rotates gently, pauses on hover or manual pause)
   const [heroSlideIdx, setHeroSlideIdx] = useState<number>(0);
   const [heroAutoPlay, setHeroAutoPlay] = useState<boolean>(true);
   const [heroPausedByHover, setHeroPausedByHover] = useState<boolean>(false);
 
-  // Destination horizontal carousel state
+  // Destination display mode & horizontal carousel state
+  const [destinationView, setDestinationView] = useState<'map' | 'carousel'>('map');
   const [regionFilter, setRegionFilter] = useState<DestinationRegionFilter>('all');
   const destinationTrackRef = useRef<HTMLDivElement | null>(null);
+  const [favoriteCount, setFavoriteCount] = useState<number>(() =>
+    loadFavoriteIds(currentUserId).length
+  );
+
+  useEffect(() => {
+    setFavoriteCount(loadFavoriteIds(currentUserId).length);
+    return subscribeFavorites(currentUserId, (ids) => setFavoriteCount(ids.length));
+  }, [currentUserId]);
 
   // Culture & Gastronomy visual carousel state
   const [cultureIdx, setCultureIdx] = useState<number>(0);
@@ -363,10 +374,26 @@ export function CoteDivoireHomeShowcase({
               </button>
             </div>
 
-            <div className="pt-1 flex flex-wrap items-center gap-4 text-xs text-slate-300">
+            <div className="pt-1 flex flex-wrap items-center gap-3 text-xs text-slate-300">
               <span>10 pôles régionaux</span>
               <span aria-hidden="true" className="text-slate-500">·</span>
               <span>Guide &amp; numéros d’urgence gratuits</span>
+              {favoriteCount > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-slate-500">·</span>
+                  <button
+                    type="button"
+                    onClick={onOpenCatalogue}
+                    className="inline-flex items-center gap-1 text-rose-200 hover:text-white transition-colors tabular-nums"
+                  >
+                    <Heart className="w-3.5 h-3.5 fill-rose-400 text-rose-400" />
+                    <span>
+                      {favoriteCount} {isFr ? 'favori' : 'favorite'}
+                      {favoriteCount > 1 ? 's' : ''}
+                    </span>
+                  </button>
+                </>
+              )}
               <span aria-hidden="true" className="text-slate-500">·</span>
               <button
                 type="button"
@@ -524,6 +551,57 @@ export function CoteDivoireHomeShowcase({
       </section>
 
       {/* =================================================================
+          1A. PROMESSE ÉDITORIALE EN 3 TEMPS (Lisible, sans jargon)
+         ================================================================= */}
+      <section className="bg-white dark:bg-slate-900/80 border-b border-stone-200/80 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 grid grid-cols-1 md:grid-cols-3 gap-6">
+          {[
+            {
+              step: '01',
+              titleFr: 'Explorez librement la Côte d’Ivoire',
+              titleEn: 'Explore Ivory Coast freely',
+              bodyFr:
+                'Parcourez les adresses vérifiées, les fiches culturelles 14 points et la carte des 10 escales sans inscription obligatoire.',
+              bodyEn:
+                'Browse verified venues, 14-point cultural sheets, and our 10-city map before creating an account.',
+            },
+            {
+              step: '02',
+              titleFr: 'Composez un séjour cohérent',
+              titleEn: 'Build a seamless itinerary',
+              bodyFr:
+                '1 hébergement, 1 transport pour tout le séjour et des activités alignées sur vos horaires d’arrivée et vos trajets.',
+              bodyEn:
+                'One stay, one full-trip transport, and activities aligned with your flight times and daily distances.',
+            },
+            {
+              step: '03',
+              titleFr: 'Suivez dossier, Pass QR & agenda',
+              titleEn: 'Track dossier, QR Pass & calendar',
+              bodyFr:
+                'Échangez avec votre conseiller AMARO, exportez votre planning dans votre calendrier (.ics) et présentez votre Pass QR.',
+              bodyEn:
+                'Chat with your AMARO advisor, export your itinerary to your phone calendar (.ics), and show your QR Pass.',
+            },
+          ].map((item) => (
+            <div key={item.step} className="flex items-start gap-3.5">
+              <span className="font-mono text-sm font-bold text-teal-700 dark:text-teal-400 tabular-nums pt-0.5 shrink-0">
+                {item.step}
+              </span>
+              <div className="space-y-1">
+                <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  {isFr ? item.titleFr : item.titleEn}
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {isFr ? item.bodyFr : item.bodyEn}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* =================================================================
           1B. FIL PUBLIC OFFICIEL « DÉCOUVERTES » (CÔTE D'IVOIRE)
          ================================================================= */}
       <DiscoveriesFeedSection
@@ -543,7 +621,7 @@ export function CoteDivoireHomeShowcase({
       />
 
       {/* =================================================================
-          2. CARROUSEL DES ESCALES & RÉGIONS DE CÔTE D'IVOIRE (10 PÔLES)
+          2. CARTE INTERACTIVE & ESCALES DE CÔTE D'IVOIRE (10 PÔLES)
          ================================================================= */}
       <section className="max-w-7xl mx-auto px-4 md:px-8 py-12 md:py-16 space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -559,23 +637,51 @@ export function CoteDivoireHomeShowcase({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => scrollDestinations(-1)}
-              aria-label="Destinations précédentes"
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600 transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollDestinations(1)}
-              aria-label="Destinations suivantes"
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600 transition-colors"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex items-center p-1 bg-stone-200/80 dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setDestinationView('map')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  destinationView === 'map'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {isFr ? 'Carte interactive' : 'Interactive map'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDestinationView('carousel')}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  destinationView === 'carousel'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {isFr ? 'Fiches des villes' : 'City cards'}
+              </button>
+            </div>
+            {destinationView === 'carousel' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => scrollDestinations(-1)}
+                  aria-label="Destinations précédentes"
+                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600 transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollDestinations(1)}
+                  aria-label="Destinations suivantes"
+                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-600 transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onOpenCatalogue}
@@ -587,45 +693,54 @@ export function CoteDivoireHomeShowcase({
           </div>
         </div>
 
-        {/* Functional Region Filter Segmented Control */}
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-stone-200/75 dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
-          {(
-            [
-              { id: 'all', label: 'Toutes les régions (10)' },
-              { id: 'littoral', label: 'Lagunes & Littoral' },
-              { id: 'centre_ouest', label: 'Centre & 18 Montagnes' },
-              { id: 'nord', label: 'Grand Nord & Savanes' },
-            ] as const
-          ).map((tab) => {
-            const active = regionFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setRegionFilter(tab.id);
-                  if (destinationTrackRef.current) {
-                    destinationTrackRef.current.scrollTo({ left: 0, behavior: 'smooth' });
-                  }
-                }}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
-                    : 'text-slate-700 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        {destinationView === 'map' ? (
+          <DestinationMapExplorer
+            locale={locale}
+            catalogue={effectiveCatalogue}
+            onSelectCity={(cityId, cat) => openCityOrCategory(cityId, cat)}
+            onStartStayInCity={() => onStartStay()}
+          />
+        ) : (
+          <>
+            {/* Functional Region Filter Segmented Control */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-stone-200/75 dark:bg-slate-900 border border-stone-200 dark:border-slate-800 rounded-xl w-fit max-w-full overflow-x-auto">
+              {(
+                [
+                  { id: 'all', label: 'Toutes les régions (10)' },
+                  { id: 'littoral', label: 'Lagunes & Littoral' },
+                  { id: 'centre_ouest', label: 'Centre & 18 Montagnes' },
+                  { id: 'nord', label: 'Grand Nord & Savanes' },
+                ] as const
+              ).map((tab) => {
+                const active = regionFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setRegionFilter(tab.id);
+                      if (destinationTrackRef.current) {
+                        destinationTrackRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+                      }
+                    }}
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                        : 'text-slate-700 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
 
-        {/* Horizontal Snap Carousel Track */}
-        <div
-          ref={destinationTrackRef}
-          className="flex gap-5 overflow-x-auto snap-x snap-mandatory pb-3 scroll-smooth"
-        >
-          {filteredCities.map((city) => {
+            {/* Horizontal Snap Carousel Track */}
+            <div
+              ref={destinationTrackRef}
+              className="flex gap-5 overflow-x-auto snap-x snap-mandatory pb-3 scroll-smooth"
+            >
+              {filteredCities.map((city) => {
             const media = CI_CITY_EDITORIAL_MEDIA[city.id];
             const src = media?.src || '';
             const hasFailed = !src || Boolean(failedSrcs[src]);
@@ -711,7 +826,9 @@ export function CoteDivoireHomeShowcase({
               </article>
             );
           })}
-        </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* =================================================================

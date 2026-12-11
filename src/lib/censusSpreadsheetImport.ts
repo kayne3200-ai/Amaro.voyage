@@ -1,4 +1,4 @@
-import { ALL_COUNTRIES_REGISTRY } from '../data/amaroRegistry';
+import { COUNTRIES_REGISTRY } from '../data/amaroRegistry';
 import { inferCountryCodeFromCityId } from './cityReadinessHelper';
 import type { CatalogueItem, ServiceCategory } from '../types/amaro';
 
@@ -67,16 +67,16 @@ export function normalizeListingDuplicateKey(name: string, cityId: string): stri
   return `${stripAccentsAndNormalize(name)}::${stripAccentsAndNormalize(cityId)}`;
 }
 
-const CITY_LOOKUP_MAP: Map<string, { id: string; name: string; countryCode: string }> = (() => {
-  const map = new Map<string, { id: string; name: string; countryCode: string }>();
-  for (const country of ALL_COUNTRIES_REGISTRY) {
+const CITY_LOOKUP_MAP: Map<string, { cityId: string; cityName: string; countryCode: string }> = (() => {
+  const map = new Map<string, { cityId: string; cityName: string; countryCode: string }>();
+  for (const country of COUNTRIES_REGISTRY) {
     for (const city of country.cities) {
-      const entry = { id: city.id, name: city.name, countryCode: country.code };
+      const entry = { cityId: city.id, cityName: city.name, countryCode: country.code };
       map.set(stripAccentsAndNormalize(city.id), entry);
       map.set(stripAccentsAndNormalize(city.name), entry);
     }
   }
-  const ciFallback = (id: string, name: string) => ({ id, name, countryCode: 'CI' });
+  const ciFallback = (id: string, name: string) => ({ cityId: id, cityName: name, countryCode: 'CI' });
   map.set('assinie mafia', ciFallback('assinie', 'Assinie-Mafia'));
   map.set('assinie', ciFallback('assinie', 'Assinie-Mafia'));
   map.set('grand bassam', ciFallback('grand-bassam', 'Grand-Bassam'));

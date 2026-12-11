@@ -440,10 +440,10 @@ export const CountryExploreSection: React.FC<CountryExploreSectionProps> = ({
               </p>
               <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2 text-xs text-emerald-950 dark:text-emerald-200">
                 <div>
-                  <strong>Circuit A (Établissements tiers recensés) :</strong> Frais de coordination AMARO calculés en devise locale ({country.currency}, équivalent plafonné à {country.currency === 'XOF' || country.currency === 'XAF' ? `4 000 ${country.currency}` : 'environ 6,10 € en devise locale'} maximum par réservation), sans aucune marge cachée sur les tarifs prestataires.
+                  <strong>Établissements recensés (annuaire) :</strong> Frais de coordination AMARO calculés en devise locale ({country.currency}, équivalent plafonné à {country.currency === 'XOF' || country.currency === 'XAF' ? `4 000 ${country.currency}` : 'environ 6,10 € en devise locale'} maximum par réservation), sans aucune marge cachée sur les tarifs prestataires.
                 </div>
                 <div>
-                  <strong>Circuit B (Partenaires conventionnés AMARO) :</strong> Tarif direct identique au comptoir ; commission contractuelle prise en charge par le partenaire.
+                  <strong>Partenaires conventionnés AMARO :</strong> Tarif direct identique au comptoir ; la commission partenaire est prise en charge directement par l’établissement.
                 </div>
               </div>
             </div>

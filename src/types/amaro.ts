@@ -196,6 +196,7 @@ export interface CatalogueItem {
   cancellationPolicy?: string;
   // Bloc 5.4, 9.5 & 10.2 Extended Honest Media, Sacred Site & Provider Availability Metadata
   customPhotoUrl?: string;
+  galleryPhotos?: string[];
   photoVerified?: boolean;
   photoIndicator?: 'propre_etablissement' | 'illustration' | 'a_verifier' | 'photo_a_ajouter';
   photoSource?: string;
