@@ -71,7 +71,6 @@ import {
   validateDateWithinStayOrFuture,
   validateStayDates,
 } from '../../lib/formValidation';
-import type { CityBookabilityStatus } from '../../lib/cityReadinessHelper';
 import { formatFriendlyCancellationSummary } from '../../lib/copyHumanizer';
 
 const STANDING_LABELS: Record<StandingLevel, string> = {
@@ -126,7 +125,6 @@ interface ServiceDetailModalProps {
   arrivalFlightTime?: string;
   returnFlightTime?: string;
   isFolderReadOnly?: boolean;
-  cityBookability?: CityBookabilityStatus | null;
   onOpenJourneyTab?: () => void;
   onClose: () => void;
   onAddToJourney: (item: CatalogueItem, prefill?: ServiceBookingPrefill) => void | Promise<boolean | void>;
@@ -161,7 +159,6 @@ export function ServiceDetailModal({
   arrivalFlightTime,
   returnFlightTime,
   isFolderReadOnly = false,
-  cityBookability = null,
   onOpenJourneyTab,
   onClose,
   onAddToJourney,
@@ -587,11 +584,8 @@ export function ServiceDetailModal({
     return c.valid ? null : c.error || null;
   }, [item.category, dropoffLocation]);
 
-  const isCityUnready = Boolean(cityBookability && !cityBookability.bookable);
-
   const canSubmitSelection =
     !isFolderReadOnly &&
-    !isCityUnready &&
     !sealedItemConflict &&
     !transportConflict &&
     geoCompat.compatible &&
@@ -1961,16 +1955,6 @@ export function ServiceDetailModal({
             </div>
           </div>
 
-          {isCityUnready && cityBookability && (
-            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold">Bientôt disponible — Réservations non encore ouvertes pour cette ville</p>
-                <p className="mt-0.5">{cityBookability.reasonText}</p>
-              </div>
-            </div>
-          )}
-
           {/* Action Buttons — Single CTA rule */}
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
             <button
@@ -2008,8 +1992,6 @@ export function ServiceDetailModal({
                 <span>
                   {isFolderReadOnly
                     ? 'Dossier réglé (verrouillé)'
-                    : isCityUnready
-                    ? 'Bientôt disponible'
                     : 'Ajouter à mon séjour'}
                 </span>
               </button>

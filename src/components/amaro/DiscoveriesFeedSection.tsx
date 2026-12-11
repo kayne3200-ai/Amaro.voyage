@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   Compass,
-  Eye,
-  EyeOff,
   Flag,
   Heart,
   MessageCircle,
@@ -52,7 +50,6 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
   const [posts, setPosts] = useState<DiscoveryPostDoc[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeRubric, setActiveRubric] = useState<'all' | DiscoveryRubric>('all');
-  const [adminShowDemo, setAdminShowDemo] = useState<boolean>(true);
   const [failedPhotos, setFailedPhotos] = useState<Record<string, boolean>>({});
   const [reactingPostId, setReactingPostId] = useState<string | null>(null);
   const [sharingPostId, setSharingPostId] = useState<string | null>(null);
@@ -86,24 +83,17 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
   const fetchFeed = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams();
-      if (isAdmin && adminShowDemo) {
-        qs.set('includeDemo', 'true');
-      }
-      const res = await authorizedFetch(`/api/amaro/discoveries?${qs.toString()}`);
+      const res = await authorizedFetch('/api/amaro/discoveries');
       if (!res.ok) return;
       const data = await res.json();
       const loaded: DiscoveryPostDoc[] = Array.isArray(data?.posts) ? data.posts : [];
-      // Feed displays published posts (and demo posts ONLY when adminShowDemo is true)
-      setPosts(
-        loaded.filter((p) => p.status === 'published' && (!p.isDemoData || (isAdmin && adminShowDemo)))
-      );
+      setPosts(loaded.filter((p) => p.status === 'published' && !p.isDemoData));
     } catch {
       // Fail gracefully without breaking Home Showcase
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, adminShowDemo]);
+  }, []);
 
   useEffect(() => {
     void fetchFeed();
@@ -123,32 +113,26 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
     }
   }, [posts]);
 
-  const loadPostComments = useCallback(
-    async (postId: string) => {
-      setLoadingCommentsFor((prev) => ({ ...prev, [postId]: true }));
-      try {
-        const qs = isAdmin && adminShowDemo ? '?includeDemo=true' : '';
-        const res = await authorizedFetch(
-          `/api/amaro/discoveries/${encodeURIComponent(postId)}/comments${qs}`
-        );
-        if (!res.ok) return;
-        const data = await res.json();
-        setCommentsByPost((prev) => ({
-          ...prev,
-          [postId]: Array.isArray(data?.comments) ? data.comments : [],
-        }));
-      } finally {
-        setLoadingCommentsFor((prev) => ({ ...prev, [postId]: false }));
-      }
-    },
-    [isAdmin, adminShowDemo]
-  );
+  const loadPostComments = useCallback(async (postId: string) => {
+    setLoadingCommentsFor((prev) => ({ ...prev, [postId]: true }));
+    try {
+      const res = await authorizedFetch(
+        `/api/amaro/discoveries/${encodeURIComponent(postId)}/comments`
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [postId]: Array.isArray(data?.comments) ? data.comments : [],
+      }));
+    } finally {
+      setLoadingCommentsFor((prev) => ({ ...prev, [postId]: false }));
+    }
+  }, []);
 
   const visiblePosts = useMemo(() => {
     return posts.filter((p) => activeRubric === 'all' || p.rubric === activeRubric);
   }, [posts, activeRubric]);
-
-  const demoCount = useMemo(() => posts.filter((p) => p.isDemoData).length, [posts]);
 
   const handleReact = async (post: DiscoveryPostDoc, type: DiscoveryReactionType) => {
     if (!isSignedIn) {
@@ -411,28 +395,10 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             {isFr
-              ? 'Idées vérifiées, conseils d’arrivée et adresses réelles issues directement du catalogue Côte d’Ivoire. Aucun tarif ni fait inventé.'
+              ? 'Idées vérifiées, conseils d’arrivée et adresses réelles issues directement du catalogue Côte d’Ivoire.'
               : 'Verified ideas, practical arrival tips, and real listings directly linked to our Ivory Coast catalog.'}
           </p>
         </div>
-
-        {isAdmin && (
-          <div className="flex flex-wrap items-center gap-2 p-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs">
-            <span className="font-semibold text-amber-950 dark:text-amber-200 px-1.5">
-              {adminShowDemo
-                ? `Aperçu Admin (${demoCount} démo visible)`
-                : 'Aperçu client (sans démo)'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setAdminShowDemo((v) => !v)}
-              className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
-            >
-              {adminShowDemo ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>{adminShowDemo ? 'Aperçu client' : 'Voir données démo'}</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Rubric Filter Segmented Tabs */}
@@ -497,19 +463,29 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
             const postComments = commentsByPost[post.id] || [];
             const likedActive = post.viewerReaction === 'like';
             const heartActive = post.viewerReaction === 'heart';
+            const rubricStripe =
+              post.rubric === 'a_table'
+                ? 'from-orange-500 to-amber-500'
+                : post.rubric === 'le_saviez_vous'
+                ? 'from-amber-400 to-yellow-500'
+                : post.rubric === 'parc_et_nature'
+                ? 'from-emerald-500 to-teal-500'
+                : post.rubric === 'une_ville_3_idees'
+                ? 'from-teal-500 to-cyan-500'
+                : 'from-sky-500 to-indigo-500';
 
             return (
               <article
                 key={post.id}
-                className={`bg-white dark:bg-slate-900 border rounded-2xl overflow-hidden flex flex-col justify-between ${
-                  post.isDemoData
-                    ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-300/60'
-                    : 'border-stone-200/90 dark:border-slate-800'
-                }`}
+                className="relative bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between amaro-card-lift"
               >
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0 inset-x-0 z-10 h-[3px] bg-gradient-to-r ${rubricStripe}`}
+                />
                 <div>
                   {/* Photo du lieu vérifié */}
-                  <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden">
+                  <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden group">
                     {!photoFailed ? (
                       <img
                         src={post.photoUrl}
@@ -519,7 +495,7 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
                         onError={() =>
                           setFailedPhotos((prev) => ({ ...prev, [post.id]: true }))
                         }
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       />
                     ) : (
                       <div className="w-full h-full bg-gradient-to-br from-[#0B2235] to-[#0F3D36] flex flex-col items-center justify-center p-5 text-center">
@@ -527,11 +503,7 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
                         <span className="text-xs font-semibold text-white">{post.title}</span>
                       </div>
                     )}
-                    {post.isDemoData && (
-                      <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md bg-amber-400 text-slate-950 text-[11px] font-bold">
-                        DÉMO ADMIN UNIQUEMENT
-                      </div>
-                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent pointer-events-none" />
                   </div>
 
                   <div className="p-5 space-y-2.5">
@@ -541,7 +513,7 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
                         {post.signature}
                       </strong>
                       <span aria-hidden="true"> · </span>
-                      <span>{rubricLabel}</span>
+                      <span className="text-amber-700 dark:text-amber-400 font-medium">{rubricLabel}</span>
                       <span aria-hidden="true"> · </span>
                       <span>{cityLabel}</span>
                     </p>
@@ -567,7 +539,7 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => handleOpenServiceCard(post)}
-                    className="w-full min-h-[44px] inline-flex items-center justify-between px-4 py-2.5 rounded-xl bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                    className="w-full min-h-[44px] inline-flex items-center justify-between px-4 py-2.5 rounded-xl bg-[#071826] hover:bg-slate-800 dark:bg-gradient-to-r dark:from-amber-400 dark:to-orange-400 text-white dark:text-slate-950 text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 active:scale-95"
                   >
                     <span>Voir la fiche</span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
@@ -580,7 +552,7 @@ export const DiscoveriesFeedSection: React.FC<DiscoveriesFeedSectionProps> = ({
                       disabled={reactingPostId === post.id}
                       onClick={() => void handleReact(post, 'like')}
                       aria-label="J'aime"
-                      className={`min-h-[44px] inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                      className={`min-h-[44px] inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all active:scale-95 ${
                         likedActive
                           ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-400 text-teal-800 dark:text-teal-300'
                           : 'bg-stone-50 dark:bg-slate-950 border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'

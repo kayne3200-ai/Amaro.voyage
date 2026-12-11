@@ -30,7 +30,6 @@ import type {
 } from '../../types/amaro';
 import { COTE_DIVOIRE_COUNTRY_DEF } from '../../data/coteDivoireCountryDef';
 import { COTE_DIVOIRE_PUBLIC_DIRECTORY } from '../../data/coteDivoireRegistry';
-import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 import {
   CI_CITY_EDITORIAL_MEDIA,
   CI_CULTURE_CAROUSEL_CHAPTERS,
@@ -148,7 +147,22 @@ export function CoteDivoireHomeShowcase({
 }: CoteDivoireHomeShowcaseProps) {
   const ciCountry = COTE_DIVOIRE_COUNTRY_DEF;
   const isFr = locale !== 'en';
-  const effectiveCatalogue = catalogue && catalogue.length > 0 ? catalogue : COTE_DIVOIRE_PUBLIC_DIRECTORY;
+  const effectiveCatalogue = useMemo(
+    () =>
+      (catalogue && catalogue.length > 0 ? catalogue : COTE_DIVOIRE_PUBLIC_DIRECTORY).filter(
+        (item) => item.status === 'published' && item.dataOrigin !== 'demo_test'
+      ),
+    [catalogue]
+  );
+
+  const cityCountsByCityId = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of effectiveCatalogue) {
+      if ((item.countryCode || 'CI') !== 'CI') continue;
+      counts[item.cityId] = (counts[item.cityId] || 0) + 1;
+    }
+    return counts;
+  }, [effectiveCatalogue]);
 
   // Hero carousel state (auto-rotates gently, pauses on hover or manual pause)
   const [heroSlideIdx, setHeroSlideIdx] = useState<number>(0);
@@ -314,33 +328,37 @@ export function CoteDivoireHomeShowcase({
   };
 
   return (
-    <div className="pb-24 bg-[#FAF8F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="pb-24 bg-[#FAF7F2] dark:bg-[#050D17] text-slate-900 dark:text-slate-100">
       {/* =================================================================
           1. HERO CINÉMATIQUE — CARROUSEL CÔTE D'IVOIRE VIVANTE
          ================================================================= */}
-      <section className="relative overflow-hidden bg-gradient-to-br from-[#071826] via-[#0B2235] to-[#0B2D29] text-white border-b border-emerald-950/60">
-        {/* Subtle atmospheric lagoon-amber ambient glow (no purple slop) */}
+      <section className="relative overflow-hidden bg-gradient-to-br from-[#061523] via-[#0B253A] to-[#0A342E] text-white border-b border-teal-900/50">
+        {/* Atmospheric golden & lagoon light blooms */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-24 right-0 w-[520px] h-[520px] rounded-full bg-amber-500/10 blur-3xl"
+          className="pointer-events-none absolute -top-24 right-0 w-[560px] h-[560px] rounded-full bg-amber-500/14 blur-3xl"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -bottom-24 left-0 w-[440px] h-[440px] rounded-full bg-teal-500/10 blur-3xl"
+          className="pointer-events-none absolute -bottom-24 left-0 w-[460px] h-[460px] rounded-full bg-teal-400/14 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-1/3 w-[340px] h-[340px] rounded-full bg-orange-500/10 blur-3xl"
         />
 
         <div className="relative max-w-7xl mx-auto px-4 md:px-8 py-10 md:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
           {/* Left Narrative Column */}
           <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-300">
+            <div className="amaro-fade-up flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-300">
               <Globe2 className="w-4 h-4 shrink-0 text-amber-300" />
-              <span>AMARO.VOYAGE</span>
+              <span className="tracking-wide">AMARO.VOYAGE</span>
               <span aria-hidden="true" className="text-slate-500">·</span>
-              <span>République de Côte d’Ivoire (« Akwaba »)</span>
+              <span className="text-amber-200/95">République de Côte d’Ivoire (« Akwaba »)</span>
             </div>
 
             <h1
-              className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.08] text-white"
+              className="amaro-stagger-1 font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-[1.08] text-white"
               style={{ textWrap: 'balance' }}
             >
               {isFr
@@ -348,17 +366,17 @@ export function CoteDivoireHomeShowcase({
                 : 'Explore Ivory Coast and plan your stay step by step.'}
             </h1>
 
-            <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-xl">
+            <p className="amaro-stagger-2 text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-xl">
               {isFr
                 ? 'De la lagune Ébrié à Abidjan aux plages dorées de Grand-Bassam et d’Assinie, des cascades de Man aux palais de Yamoussoukro et aux arts sénoufo de Korhogo : préparez gratuitement votre arrivée, vos visites, vos déplacements et votre départ.'
                 : 'From Abidjan’s Ébrié Lagoon to Grand-Bassam and Assinie beaches, Man waterfalls, Yamoussoukro, and Korhogo traditions: prepare your arrival, visits, transport, and departure for free.'}
             </p>
 
-            <div className="pt-1 flex flex-wrap items-center gap-3">
+            <div className="amaro-stagger-3 pt-1 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={onStartStay}
-                className="min-h-[50px] inline-flex items-center justify-center gap-2 px-7 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm sm:text-base font-bold shadow-lg transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[50px] inline-flex items-center justify-center gap-2 px-7 py-3 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-400 hover:from-amber-300 hover:to-orange-300 text-slate-950 text-sm sm:text-base font-bold shadow-lg shadow-amber-500/20 transition-all duration-150 whitespace-nowrap shrink-0 active:scale-95"
               >
                 <span>{isFr ? 'Commencer mon séjour' : 'Start my trip'}</span>
                 <ArrowRight className="w-5 h-5" />
@@ -367,17 +385,19 @@ export function CoteDivoireHomeShowcase({
               <button
                 type="button"
                 onClick={onOpenCatalogue}
-                className="min-h-[50px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white border border-white/20 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[50px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white border border-teal-300/30 hover:border-amber-300/60 text-sm font-semibold transition-all duration-150 whitespace-nowrap shrink-0 active:scale-95"
               >
                 <Compass className="w-4 h-4 text-amber-300" />
                 <span>{isFr ? 'Voir tout le catalogue' : 'Browse full catalog'}</span>
               </button>
             </div>
 
-            <div className="pt-1 flex flex-wrap items-center gap-3 text-xs text-slate-300">
-              <span>10 pôles régionaux</span>
+            <div className="amaro-stagger-4 pt-1 flex flex-wrap items-center gap-3 text-xs text-slate-300 tabular-nums">
+              <span className="text-teal-200 font-medium">10 pôles régionaux</span>
               <span aria-hidden="true" className="text-slate-500">·</span>
-              <span>Guide &amp; numéros d’urgence gratuits</span>
+              <span>{effectiveCatalogue.length} adresses recensées</span>
+              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span>Guide &amp; urgences gratuits</span>
               {favoriteCount > 0 && (
                 <>
                   <span aria-hidden="true" className="text-slate-500">·</span>
@@ -401,15 +421,15 @@ export function CoteDivoireHomeShowcase({
                 className="text-amber-300 hover:text-amber-200 underline underline-offset-4 transition-colors"
               >
                 {isFr
-                  ? 'Autres pays : bientôt (être prévenu à l’ouverture)'
-                  : 'Other countries: opening soon (notify me)'}
+                  ? 'Autres pays : bientôt (être prévenu)'
+                  : 'Other countries: notify me'}
               </button>
             </div>
           </div>
 
           {/* Right Interactive Hero Carousel */}
           <div
-            className="lg:col-span-6 flex flex-col justify-between rounded-2xl overflow-hidden border border-white/15 bg-slate-900/90 shadow-2xl"
+            className="amaro-stagger-2 lg:col-span-6 flex flex-col justify-between rounded-2xl overflow-hidden border border-teal-400/20 bg-slate-900/90 shadow-2xl"
             onMouseEnter={() => setHeroPausedByHover(true)}
             onMouseLeave={() => setHeroPausedByHover(false)}
           >
@@ -551,22 +571,26 @@ export function CoteDivoireHomeShowcase({
       </section>
 
       {/* =================================================================
-          1A. PROMESSE ÉDITORIALE EN 3 TEMPS (Lisible, sans jargon)
+          1A. PROMESSE ÉDITORIALE EN 3 TEMPS (Lisible, colorée, sans jargon)
          ================================================================= */}
-      <section className="bg-white dark:bg-slate-900/80 border-b border-stone-200/80 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 grid grid-cols-1 md:grid-cols-3 gap-6">
+      <section className="bg-white dark:bg-[#071826] border-b border-stone-200/80 dark:border-teal-950/60">
+        <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 grid grid-cols-1 md:grid-cols-3 gap-5">
           {[
             {
               step: '01',
+              accentBar: 'from-amber-400 to-orange-500',
+              stepText: 'text-amber-600 dark:text-amber-400',
               titleFr: 'Explorez librement la Côte d’Ivoire',
               titleEn: 'Explore Ivory Coast freely',
               bodyFr:
-                'Parcourez les adresses vérifiées, les fiches culturelles 14 points et la carte des 10 escales sans inscription obligatoire.',
+                'Parcourez les adresses recensées, les fiches culturelles et la carte des 10 escales sans inscription obligatoire.',
               bodyEn:
-                'Browse verified venues, 14-point cultural sheets, and our 10-city map before creating an account.',
+                'Browse verified venues, cultural sheets, and our 10-city map before creating an account.',
             },
             {
               step: '02',
+              accentBar: 'from-teal-500 to-emerald-500',
+              stepText: 'text-teal-700 dark:text-teal-400',
               titleFr: 'Composez un séjour cohérent',
               titleEn: 'Build a seamless itinerary',
               bodyFr:
@@ -576,6 +600,8 @@ export function CoteDivoireHomeShowcase({
             },
             {
               step: '03',
+              accentBar: 'from-orange-500 to-rose-500',
+              stepText: 'text-orange-600 dark:text-orange-400',
               titleFr: 'Suivez dossier, Pass QR & agenda',
               titleEn: 'Track dossier, QR Pass & calendar',
               bodyFr:
@@ -584,8 +610,15 @@ export function CoteDivoireHomeShowcase({
                 'Chat with your AMARO advisor, export your itinerary to your phone calendar (.ics), and show your QR Pass.',
             },
           ].map((item) => (
-            <div key={item.step} className="flex items-start gap-3.5">
-              <span className="font-mono text-sm font-bold text-teal-700 dark:text-teal-400 tabular-nums pt-0.5 shrink-0">
+            <div
+              key={item.step}
+              className="relative overflow-hidden rounded-2xl p-5 bg-[#FAF7F2] dark:bg-slate-900/70 border border-stone-200/80 dark:border-slate-800 amaro-card-lift flex items-start gap-3.5"
+            >
+              <span
+                aria-hidden="true"
+                className={`absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r ${item.accentBar}`}
+              />
+              <span className={`font-mono text-base font-bold tabular-nums pt-0.5 shrink-0 ${item.stepText}`}>
                 {item.step}
               </span>
               <div className="space-y-1">
@@ -738,94 +771,73 @@ export function CoteDivoireHomeShowcase({
             {/* Horizontal Snap Carousel Track */}
             <div
               ref={destinationTrackRef}
-              className="flex gap-5 overflow-x-auto snap-x snap-mandatory pb-3 scroll-smooth"
+              className="flex gap-5 overflow-x-auto snap-x snap-mandatory pb-3 scroll-smooth amaro-fade-up"
             >
               {filteredCities.map((city) => {
-            const media = CI_CITY_EDITORIAL_MEDIA[city.id];
-            const src = media?.src || '';
-            const hasFailed = !src || Boolean(failedSrcs[src]);
-            const cityReadiness = evaluateCityBookability('CI', city.id, effectiveCatalogue);
+                const media = CI_CITY_EDITORIAL_MEDIA[city.id];
+                const src = media?.src || '';
+                const hasFailed = !src || Boolean(failedSrcs[src]);
+                const cityCount = cityCountsByCityId[city.id] || 0;
 
-            return (
-              <article
-                key={city.id}
-                className="snap-start shrink-0 w-[85%] sm:w-[46%] lg:w-[31.5%] bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-200 hover:-translate-y-0.5"
-              >
-                <div>
-                  <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden group">
-                    {!hasFailed ? (
-                      <img
-                        src={src}
-                        alt={media?.alt || city.name}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        onError={() =>
-                          setFailedSrcs((prev) => ({ ...prev, [src]: true }))
-                        }
-                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="w-full h-full bg-gradient-to-br from-[#0B2235] to-[#0F3D36] flex items-center justify-center p-4 text-center">
-                        <span className="font-display text-lg font-bold text-amber-300">
-                          {city.name}
-                        </span>
-                      </div>
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
-                    {!cityReadiness.bookable && (
-                      <div className="absolute top-3 left-3">
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold bg-amber-400 text-slate-950">
-                          Bientôt disponible
-                        </span>
-                      </div>
-                    )}
-                    <div className="absolute bottom-3 inset-x-4 text-white space-y-0.5">
-                      <p className="text-xs font-medium text-amber-300">
-                        {city.region}
-                      </p>
-                      <h3 className="font-display text-lg font-bold leading-snug">
-                        {city.name}
-                      </h3>
-                    </div>
-                  </div>
-
-                  <div className="p-5 space-y-2">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Illustration éditoriale · Côte d’Ivoire
-                    </p>
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
-                      {isFr ? city.summaryFr : city.summaryEn || city.summaryFr}
-                    </p>
-                    {!cityReadiness.bookable && cityReadiness.missingCategories.length > 0 && (
-                      <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                        Ouverture prochainement · Manquant :{' '}
-                        {cityReadiness.missingCategories.map((m) => m.label).join(', ')}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="px-5 pb-5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => openCityOrCategory(city.id)}
-                    className={`w-full min-h-[44px] inline-flex items-center justify-between px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
-                      cityReadiness.bookable
-                        ? 'bg-stone-100 hover:bg-amber-400 dark:bg-slate-800 dark:hover:bg-amber-400 text-slate-900 dark:text-slate-100 hover:text-slate-950 dark:hover:text-slate-950'
-                        : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                    }`}
+                return (
+                  <article
+                    key={city.id}
+                    className="snap-start shrink-0 w-[85%] sm:w-[46%] lg:w-[31.5%] bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between amaro-card-lift"
                   >
-                    <span>
-                      {cityReadiness.bookable
-                        ? `Explorer ${city.name.split('(')[0].trim()}`
-                        : `Bientôt disponible · ${city.name.split('(')[0].trim()}`}
-                    </span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+                    <div>
+                      <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden group">
+                        {!hasFailed ? (
+                          <img
+                            src={src}
+                            alt={media?.alt || city.name}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            onError={() =>
+                              setFailedSrcs((prev) => ({ ...prev, [src]: true }))
+                            }
+                            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-gradient-to-br from-[#0B2235] to-[#0F3D36] flex items-center justify-center p-4 text-center">
+                            <span className="font-display text-lg font-bold text-amber-300">
+                              {city.name}
+                            </span>
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+                        <div className="absolute bottom-3 inset-x-4 text-white space-y-0.5">
+                          <p className="text-xs font-medium text-amber-300 tabular-nums">
+                            {city.region}
+                            {cityCount > 0 ? ` · ${cityCount} fiches` : ''}
+                          </p>
+                          <h3 className="font-display text-lg font-bold leading-snug">
+                            {city.name}
+                          </h3>
+                        </div>
+                      </div>
+
+                      <div className="p-5 space-y-2">
+                        <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
+                          {isFr ? city.summaryFr : city.summaryEn || city.summaryFr}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="px-5 pb-5 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => openCityOrCategory(city.id)}
+                        className="w-full min-h-[44px] inline-flex items-center justify-between px-4 py-2 rounded-xl text-xs font-bold transition-all duration-150 bg-stone-100 hover:bg-gradient-to-r hover:from-amber-400 hover:to-orange-400 dark:bg-slate-800 dark:hover:bg-gradient-to-r dark:hover:from-amber-400 dark:hover:to-orange-400 text-slate-900 dark:text-slate-100 hover:text-slate-950 dark:hover:text-slate-950 active:scale-95"
+                      >
+                        <span>
+                          {`Explorer ${city.name.split('(')[0].trim()}`}
+                        </span>
+                        <ArrowRight className="w-4 h-4 shrink-0" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           </>
         )}
@@ -834,7 +846,7 @@ export function CoteDivoireHomeShowcase({
       {/* =================================================================
           3. CARROUSEL CULTURES, TRADITIONS & GASTRONOMIE IVOIRIENNE
          ================================================================= */}
-      <section className="bg-[#0B1F2E] text-white border-y border-emerald-950/60 py-12 md:py-16">
+      <section className="relative overflow-hidden bg-gradient-to-br from-[#071B2A] via-[#0B2336] to-[#133229] text-white border-y border-teal-900/50 py-12 md:py-16">
         <div className="max-w-7xl mx-auto px-4 md:px-8 space-y-8">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1.5 max-w-2xl">
@@ -902,8 +914,11 @@ export function CoteDivoireHomeShowcase({
           </div>
 
           {/* Featured Visual + Editorial Pairing */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-            <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-white/15 bg-slate-900 aspect-[4/3] lg:aspect-auto lg:min-h-[340px]">
+          <div
+            key={activeCultureChapter.id}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch amaro-fade-up"
+          >
+            <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-teal-400/20 bg-slate-900 aspect-[4/3] lg:aspect-auto lg:min-h-[340px] group">
               {!failedSrcs[activeCultureChapter.src] ? (
                 <img
                   src={activeCultureChapter.src}
@@ -915,7 +930,7 @@ export function CoteDivoireHomeShowcase({
                       [activeCultureChapter.src]: true,
                     }))
                   }
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
                 />
               ) : (
                 <div className="w-full h-full bg-gradient-to-br from-[#0F2A3A] to-[#173A32] flex items-center justify-center p-6 text-center">
@@ -970,7 +985,7 @@ export function CoteDivoireHomeShowcase({
                       activeCultureChapter.targetCategory
                     )
                   }
-                  className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-slate-950 text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 active:scale-95"
                 >
                   <span>{activeCultureChapter.ctaLabel}</span>
                   <ArrowRight className="w-4 h-4" />
@@ -998,53 +1013,55 @@ export function CoteDivoireHomeShowcase({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl space-y-1.5">
-            <span className="text-xs font-semibold text-emerald-800 dark:text-teal-400 block">
-              Présidence &amp; État
-            </span>
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              S.E.M. Alassane Ouattara
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Président de la République de Côte d’Ivoire · Devise nationale : « Union – Discipline – Travail ».
-            </p>
-          </div>
-
-          <div className="p-5 bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl space-y-1.5">
-            <span className="text-xs font-semibold text-emerald-800 dark:text-teal-400 block">
-              Capitales
-            </span>
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Yamoussoukro &amp; Abidjan
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Yamoussoukro est la capitale politique et administrative ; Abidjan est la capitale économique et la porte d’entrée aérienne (Aéroport ABJ).
-            </p>
-          </div>
-
-          <div className="p-5 bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl space-y-1.5">
-            <span className="text-xs font-semibold text-emerald-800 dark:text-teal-400 block">
-              Monnaie &amp; Langues
-            </span>
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Franc CFA (XOF) · Français
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed tabular-nums">
-              Parité fixe BCEAO : 1 EUR = 655,957 FCFA. Paiements courants par Wave, Orange Money, MTN MoMo, espèces ou carte bancaire.
-            </p>
-          </div>
-
-          <div className="p-5 bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl space-y-1.5">
-            <span className="text-xs font-semibold text-emerald-800 dark:text-teal-400 block">
-              Formalités &amp; Santé
-            </span>
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Accueil, Visa &amp; Vaccin
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Passeport valide 6 mois, e-visa SNEDAI selon nationalité (libre circulation CEDEAO) et certificat de vaccination fièvre jaune exigé à l’arrivée.
-            </p>
-          </div>
+          {[
+            {
+              kicker: 'Présidence & État',
+              title: 'S.E.M. Alassane Ouattara',
+              body: 'Président de la République de Côte d’Ivoire · Devise nationale : « Union – Discipline – Travail ».',
+              bar: 'from-orange-500 to-amber-500',
+              kickerColor: 'text-orange-700 dark:text-orange-400',
+            },
+            {
+              kicker: 'Capitales',
+              title: 'Yamoussoukro & Abidjan',
+              body: 'Yamoussoukro est la capitale politique et administrative ; Abidjan est la capitale économique et la porte d’entrée aérienne (Aéroport ABJ).',
+              bar: 'from-teal-500 to-emerald-500',
+              kickerColor: 'text-teal-700 dark:text-teal-400',
+            },
+            {
+              kicker: 'Monnaie & Langues',
+              title: 'Franc CFA (XOF) · Français',
+              body: 'Parité fixe BCEAO : 1 EUR = 655,957 FCFA. Paiements courants par Wave, Orange Money, MTN MoMo, espèces ou carte bancaire.',
+              bar: 'from-amber-400 to-yellow-500',
+              kickerColor: 'text-amber-700 dark:text-amber-400',
+            },
+            {
+              kicker: 'Formalités & Santé',
+              title: 'Accueil, Visa & Vaccin',
+              body: 'Passeport valide 6 mois, e-visa SNEDAI selon nationalité (libre circulation CEDEAO) et certificat de vaccination fièvre jaune exigé à l’arrivée.',
+              bar: 'from-sky-500 to-teal-500',
+              kickerColor: 'text-sky-700 dark:text-sky-400',
+            },
+          ].map((card) => (
+            <div
+              key={card.kicker}
+              className="relative overflow-hidden p-5 bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 rounded-2xl space-y-1.5 amaro-card-lift"
+            >
+              <span
+                aria-hidden="true"
+                className={`absolute top-0 inset-x-0 h-[3px] bg-gradient-to-r ${card.bar}`}
+              />
+              <span className={`text-xs font-semibold block ${card.kickerColor}`}>
+                {card.kicker}
+              </span>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {card.title}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed tabular-nums">
+                {card.body}
+              </p>
+            </div>
+          ))}
         </div>
       </section>
 

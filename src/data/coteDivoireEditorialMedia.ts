@@ -8,6 +8,9 @@ import assinieLagoonImg from '../assets/images/ci_assinie_lagoon_resort_17955647
 import manWaterfallsImg from '../assets/images/ci_man_mountains_waterfall_1795564770574.jpg';
 import gastronomyMaquisImg from '../assets/images/ci_gastronomy_maquis_feast_1795564771670.jpg';
 import sanPedroCoveImg from '../assets/images/ci_sanpedro_coastal_cove_1795564771866.jpg';
+import korhogoCraftsImg from '../assets/images/ci_korhogo_senoufo_crafts_1796990670133.jpg';
+import sassandraEstuaryImg from '../assets/images/ci_sassandra_estuary_coast_1796990669872.jpg';
+import bouakeCraftImg from '../assets/images/ci_bouake_central_craft_1796990670474.jpg';
 
 export interface CiEditorialSlide {
   id: string;
@@ -76,6 +79,24 @@ export const CI_HERO_CAROUSEL_SLIDES: CiEditorialSlide[] = [
     title: 'Grand-Béréby & San-Pédro',
     subtitle: 'Baie des Sirènes, falaises côtières et sanctuaires marins préservés',
   },
+  {
+    id: 'korhogo-poro',
+    cityId: 'korhogo',
+    src: korhogoCraftsImg,
+    alt: 'Korhogo — Toiles peintes de Fakaha et artisanat ancestral sénoufo',
+    regionLabel: 'Poro · Grand Nord',
+    title: 'Korhogo et les arts sénoufo du Poro',
+    subtitle: 'Toiles peintes de Fakaha, villages de tisserands et danses du Boloye',
+  },
+  {
+    id: 'sassandra-estuary',
+    cityId: 'sassandra',
+    src: sassandraEstuaryImg,
+    alt: 'Sassandra — Embouchure du fleuve Sassandra, falaises verdoyantes et phare historique',
+    regionLabel: 'Gbôklé · Côte Historique',
+    title: 'Sassandra, là où le fleuve embrasse l’océan',
+    subtitle: 'Phare côtier, criques dorées et mémoire maritime de Côte d’Ivoire',
+  },
 ];
 
 export const CI_CITY_EDITORIAL_MEDIA: Record<
@@ -107,8 +128,8 @@ export const CI_CITY_EDITORIAL_MEDIA: Record<
     group: 'centre_ouest',
   },
   bouake: {
-    src: cultureTraditionsImg,
-    alt: 'Bouaké — Artisanat textile baoulé et carrefour du Centre',
+    src: bouakeCraftImg,
+    alt: 'Bouaké — Tissage royal baoulé et carrefour artisanal du Centre',
     regionTag: 'Gbêkê · Pays Baoulé',
     group: 'centre_ouest',
   },
@@ -125,8 +146,8 @@ export const CI_CITY_EDITORIAL_MEDIA: Record<
     group: 'littoral',
   },
   sassandra: {
-    src: coastBassamImg,
-    alt: 'Sassandra — Estuaire du fleuve Sassandra et falaises côtières',
+    src: sassandraEstuaryImg,
+    alt: 'Sassandra — Estuaire du fleuve Sassandra, phare et falaises côtières',
     regionTag: 'Gbôklé',
     group: 'littoral',
   },
@@ -137,7 +158,7 @@ export const CI_CITY_EDITORIAL_MEDIA: Record<
     group: 'centre_ouest',
   },
   korhogo: {
-    src: cultureTraditionsImg,
+    src: korhogoCraftsImg,
     alt: 'Korhogo — Toiles peintes de Fakaha et artisanat sénoufo',
     regionTag: 'Poro · Grand Nord',
     group: 'nord',

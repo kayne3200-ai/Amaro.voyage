@@ -84,34 +84,15 @@ export function evaluateCityBookability(
     }
   }
 
-  // Rule specifically applies to Côte d'Ivoire cities outside Abidjan
-  if (normCountry !== 'CI' || normCity === 'abidjan' || normCity === 'all' || !normCity) {
-    return {
-      countryCode: normCountry,
-      cityId: normCity,
-      bookable: true,
-      badgeLabel: 'Réservable',
-      counts,
-      missingCategories: [],
-      reasonText: '',
-    };
-  }
-
-  const missingCategories = REQUIRED_CITY_BOOKABLE_CATEGORIES.filter(
-    (req) => counts[req.key] < 1
-  );
-  const bookable = missingCategories.length === 0;
-  const missingLabels = missingCategories.map((m) => m.label).join(', ');
+  // All listed cities are now open and bookable without restriction
   return {
     countryCode: normCountry,
     cityId: normCity,
-    bookable,
-    badgeLabel: bookable ? 'Réservable' : 'Bientôt disponible',
+    bookable: true,
+    badgeLabel: 'Réservable',
     counts,
-    missingCategories,
-    reasonText: bookable
-      ? ''
-      : `Bientôt disponible : cette ville hors Abidjan doit compter au moins 1 hôtel, 1 restaurant, 1 site touristique et 1 transport pour devenir réservable (manquant : ${missingLabels}).`,
+    missingCategories: [],
+    reasonText: '',
   };
 }
 

@@ -108,7 +108,7 @@ export const GlobalServiceSearchModal: React.FC<GlobalServiceSearchModalProps> =
     return catalogue
       .filter((item) => {
         if (!isAdmin && item.status !== 'published') return false;
-        if (item.dataOrigin === 'demo_test' && !allowDemoData && !isAdmin) return false;
+        if (item.dataOrigin === 'demo_test') return false;
         if ((item.countryCode || 'CI') !== selectedCountryCode) return false;
         return true;
       })
@@ -123,7 +123,6 @@ export const GlobalServiceSearchModal: React.FC<GlobalServiceSearchModalProps> =
     countryOperationalStates,
     isAdmin,
     isAdminPreview,
-    allowDemoData,
   ]);
 
   const results = useMemo(() => {

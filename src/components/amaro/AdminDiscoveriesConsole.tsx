@@ -3,15 +3,10 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
-  Eye,
-  EyeOff,
   Flag,
   MessageSquareWarning,
-  Plus,
   RefreshCw,
   Send,
-  Sparkles,
-  Trash2,
 } from 'lucide-react';
 import type {
   CatalogueItem,
@@ -43,7 +38,6 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
   const [reports, setReports] = useState<DiscoveryReportDoc[]>([]);
   const [adminReviews, setAdminReviews] = useState<TravelerReviewDoc[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [includeDemoPreview, setIncludeDemoPreview] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   // Composer / editor state
@@ -84,15 +78,14 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
   const loadConsoleData = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = includeDemoPreview ? '?includeDemo=true' : '';
       const [discRes, repRes, revRes] = await Promise.all([
-        authorizedFetch(`/api/amaro/discoveries${qs}`),
+        authorizedFetch('/api/amaro/discoveries'),
         authorizedFetch('/api/amaro/admin/discoveries/reports'),
-        authorizedFetch(`/api/amaro/reviews/admin${qs}`),
+        authorizedFetch('/api/amaro/reviews/admin'),
       ]);
       if (discRes.ok) {
         const d = await discRes.json();
-        setPosts(Array.isArray(d?.posts) ? d.posts : []);
+        setPosts(Array.isArray(d?.posts) ? d.posts.filter((p: DiscoveryPostDoc) => !p.isDemoData) : []);
         setStats(d?.stats || null);
       }
       if (repRes.ok) {
@@ -101,12 +94,12 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
       }
       if (revRes.ok) {
         const rv = await revRes.json();
-        setAdminReviews(Array.isArray(rv?.reviews) ? rv.reviews : []);
+        setAdminReviews(Array.isArray(rv?.reviews) ? rv.reviews.filter((r: TravelerReviewDoc) => !r.isDemoData) : []);
       }
     } finally {
       setLoading(false);
     }
-  }, [includeDemoPreview]);
+  }, []);
 
   useEffect(() => {
     void loadConsoleData();
@@ -277,43 +270,6 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
     }
   };
 
-  const handleLoadDemoMode = async () => {
-    setBusyAction('demo-load');
-    try {
-      const res = await authorizedFetch('/api/amaro/admin/demo/load', { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onNotify(data?.error || 'Impossible de charger le mode démonstration.');
-        return;
-      }
-      setIncludeDemoPreview(true);
-      onNotify(
-        `Mode démonstration chargé (visible uniquement par vous : ${data.postsCreated} post, ${data.commentsCreated} commentaires, ${data.reviewsCreated} avis).`
-      );
-      await loadConsoleData();
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handlePurgeDemoMode = async () => {
-    setBusyAction('demo-purge');
-    try {
-      const res = await authorizedFetch('/api/amaro/admin/demo/purge', { method: 'DELETE' });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        onNotify(data?.error || 'Impossible de supprimer les données de démonstration.');
-        return;
-      }
-      onNotify(
-        `Données de démonstration supprimées (${data.postsDeleted ?? 0} post(s), ${data.commentsDeleted ?? 0} commentaire(s), ${data.reviewsDeleted ?? 0} avis).`
-      );
-      await loadConsoleData();
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleResolveReport = async (
     rep: DiscoveryReportDoc,
     action: 'hide_comment' | 'delete_comment' | 'resolve' | 'dismiss'
@@ -402,8 +358,6 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
     }
   };
 
-  const demoPostsCount = posts.filter((p) => p.isDemoData).length;
-  const demoReviewsCount = adminReviews.filter((r) => r.isDemoData).length;
   const realPosts = posts.filter((p) => !p.isDemoData);
   const openReports = reports.filter((r) => r.status === 'open');
 
@@ -415,7 +369,7 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
             Rédaction Officielle AMARO.VOYAGE · Côte d’Ivoire uniquement
           </p>
           <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-            Fil Découvertes, Statistiques Réelles &amp; Mode Démonstration
+            Fil Découvertes &amp; Statistiques Réelles
           </h3>
         </div>
 
@@ -463,61 +417,6 @@ export const AdminDiscoveriesConsole: React.FC<AdminDiscoveriesConsoleProps> = (
           ))}
         </div>
       )}
-
-      {/* Demo Mode Controls (Strictly Admin Only) */}
-      <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-3 text-xs">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-1 max-w-2xl">
-            <p className="font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5 text-sm">
-              <Sparkles className="w-4 h-4 text-amber-600" />
-              <span>Mode démonstration (tests de mise en page — invisible aux clients)</span>
-            </p>
-            <p className="text-amber-900 dark:text-amber-300">
-              Les données de démonstration sont marquées dans la base et visibles uniquement par vous (administrateur).
-              Actuellement chargées : <strong>{demoPostsCount}</strong> publication(s) démo et{' '}
-              <strong>{demoReviewsCount}</strong> avis démo.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIncludeDemoPreview((v) => !v)}
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
-          >
-            {includeDemoPreview ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            <span>{includeDemoPreview ? 'Aperçu client (sans démo)' : 'Afficher aperçu démo'}</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busyAction === 'demo-load'}
-            onClick={() => void handleLoadDemoMode()}
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white font-bold disabled:opacity-50"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>
-              {busyAction === 'demo-load'
-                ? 'Chargement...'
-                : 'Charger le mode démonstration'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={busyAction === 'demo-purge'}
-            onClick={() => void handlePurgeDemoMode()}
-            className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold disabled:opacity-50"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>
-              {busyAction === 'demo-purge'
-                ? 'Suppression...'
-                : 'Supprimer toutes les données de démonstration'}
-            </span>
-          </button>
-        </div>
-      </div>
 
       {/* Create / Edit Official Publication Form */}
       <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-4 text-xs">

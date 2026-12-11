@@ -120,20 +120,20 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
 
   return (
     <>
-      <header className="no-print sticky top-0 z-40 bg-[#0B192C] text-white border-b border-slate-800 max-w-full overflow-x-clip">
+      <header className="no-print sticky top-0 z-40 bg-[#071826]/95 backdrop-blur-md text-white border-b border-teal-900/50 shadow-sm max-w-full overflow-x-clip">
+        <div className="h-[2.5px] w-full amaro-tricolor-line" aria-hidden="true" />
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 lg:py-0 lg:min-h-[60px] flex items-center justify-between gap-3">
-          {/* Brand identity (no duplicate "Accueil" button here — bottom/main nav owns "Accueil") */}
           <div className="min-h-[44px] flex items-center gap-2.5 min-w-0 shrink">
             <img
               src="/amaro-emblem.png"
               alt="Logo AMARO.VOYAGE"
-              className="h-9 sm:h-10 w-auto object-contain shrink-0 select-none"
+              className="h-9 sm:h-10 w-auto object-contain shrink-0 select-none transition-transform duration-200 hover:scale-105"
             />
             <div className="leading-tight min-w-0">
-              <span className="block font-bold text-sm sm:text-base tracking-wide text-white truncate">
-                AMARO.VOYAGE
+              <span className="block font-display font-bold text-sm sm:text-base tracking-wide text-white truncate">
+                AMARO<span className="text-amber-400">.VOYAGE</span>
               </span>
-              <span className="hidden sm:block text-xs text-slate-300 truncate">
+              <span className="hidden sm:block text-xs text-teal-200/85 truncate">
                 {entryMode === 'locked_country'
                   ? locale === 'fr'
                     ? 'Destination en préparation'
@@ -156,27 +156,35 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectTab(item.id)}
-                  className={`relative min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`relative min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 whitespace-nowrap shrink-0 ${
                     isActive
-                      ? 'bg-slate-800 text-amber-400'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                      ? 'bg-white/10 text-amber-300 shadow-xs'
+                      : 'text-slate-200 hover:text-white hover:bg-white/5'
                   }`}
                 >
                   <Icon
-                    className={`w-4 h-4 ${
+                    className={`w-4 h-4 transition-colors ${
                       item.id === 'rescue'
                         ? 'text-rose-400'
                         : item.id === 'promote'
                         ? 'text-amber-400'
-                        : ''
+                        : isActive
+                        ? 'text-amber-300'
+                        : 'text-teal-300/80'
                     }`}
                   />
                   <span>{locale === 'fr' ? item.labelFr : item.labelEn}</span>
                   {item.badge ? (
-                    <span className="ml-0.5 px-1.5 py-0.5 text-xs font-bold rounded bg-amber-600 text-white">
+                    <span className="ml-0.5 px-1.5 py-0.5 text-[11px] font-bold rounded-md bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 tabular-nums">
                       {item.badge}
                     </span>
                   ) : null}
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-0.5 inset-x-3 h-[2px] rounded-full bg-gradient-to-r from-amber-400 via-orange-400 to-teal-400"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -198,7 +206,7 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
                     ? 'Rechercher parmi toutes les prestations'
                     : 'Search all services'
                 }
-                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 hover:text-amber-200 transition-colors"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 hover:text-amber-200 transition-all duration-150 active:scale-95"
               >
                 <Search className="w-4 h-4" />
               </button>
@@ -210,11 +218,11 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
                 onClick={onOpenNotifications}
                 title="Ouvrir mes notifications AMARO"
                 aria-label={`Notifications AMARO (${unreadNotifications} non lue(s))`}
-                className="relative min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg text-xs border bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-100 transition-colors"
+                className="relative min-w-[44px] min-h-[44px] inline-flex items-center justify-center p-2 rounded-lg text-xs border bg-white/5 hover:bg-white/15 border-white/15 text-slate-100 transition-colors"
               >
                 <Bell className="w-4 h-4" />
                 {unreadNotifications > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold flex items-center justify-center leading-none">
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 text-[10px] font-bold flex items-center justify-center leading-none tabular-nums">
                     {unreadNotifications > 99 ? '99+' : unreadNotifications}
                   </span>
                 )}
@@ -225,7 +233,7 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
               <button
                 type="button"
                 onClick={onSignOut}
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/15 text-slate-100 border border-white/15 transition-colors whitespace-nowrap"
               >
                 <LogOut className="w-4 h-4" />
                 <span>{locale === 'fr' ? 'Déconnexion' : 'Sign out'}</span>
@@ -235,7 +243,7 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
                 type="button"
                 onClick={onSignIn}
                 disabled={isSigningIn}
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white text-[#0B192C] hover:bg-slate-100 disabled:opacity-60 transition-colors"
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-400 hover:from-amber-300 hover:to-orange-300 text-slate-950 disabled:opacity-60 transition-all shadow-sm whitespace-nowrap active:scale-95"
               >
                 <LogIn className="w-4 h-4" />
                 <span>
@@ -256,7 +264,7 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
       {/* Mobile Bottom Navigation — Strictly 6 tabs: Accueil, Mon séjour, Aide, Pro, Urgence, Compte */}
       <nav
         aria-label={locale === 'fr' ? 'Navigation mobile' : 'Mobile navigation'}
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0B192C] border-t border-slate-800 px-1 py-1 grid grid-cols-6 gap-0.5"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#071826]/95 backdrop-blur-md border-t border-teal-900/50 px-1 py-1 grid grid-cols-6 gap-0.5"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -267,9 +275,15 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
               type="button"
               onClick={() => onSelectTab(item.id)}
               className={`relative min-h-[48px] flex flex-col items-center justify-center py-1 rounded-md text-xs font-medium transition-colors ${
-                isActive ? 'text-amber-400 bg-slate-800/80' : 'text-slate-300'
+                isActive ? 'text-amber-300 bg-white/10' : 'text-slate-300'
               }`}
             >
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 inset-x-3 h-[2px] rounded-full bg-amber-400"
+                />
+              )}
               <Icon
                 className={`w-4 h-4 mb-0.5 shrink-0 ${
                   item.id === 'rescue' && !isActive ? 'text-rose-400' : ''
@@ -279,7 +293,7 @@ export const AmaroHeader: React.FC<AmaroHeaderProps> = ({
                 {locale === 'fr' ? item.labelFr : item.labelEn}
               </span>
               {item.badge ? (
-                <span className="absolute top-0.5 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-600 text-white text-xs font-bold flex items-center justify-center leading-none">
+                <span className="absolute top-0.5 right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 text-xs font-bold flex items-center justify-center leading-none tabular-nums">
                   {item.badge}
                 </span>
               ) : null}

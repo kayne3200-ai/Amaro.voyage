@@ -2393,7 +2393,6 @@ function AmaroPlatform() {
       }
     }
     const staticDirectories = registryModule?.ALL_PUBLIC_DIRECTORIES || ciDirectory || [];
-    const demoDirectory = registryModule?.DEMO_REFERENCE_CATALOGUE || [];
     const mergedPublished = publishedServices.map((s) => {
       const staticMatch = staticDirectories.find((b) => b.id === s.id);
       if (!staticMatch) return s;
@@ -2406,14 +2405,12 @@ function AmaroPlatform() {
     const remainingDirectory = staticDirectories.filter(
       (b) => b.status === 'published' && !overriddenIds.has(b.id)
     );
-    const remainingDemo = countrySetting?.includeDemoData
-      ? demoDirectory.filter((d) => d.status === 'published' && !overriddenIds.has(d.id))
-      : [];
 
     const seenIds = new Set<string>();
     const seenTitleCity = new Set<string>();
     const uniqueItems: typeof mergedPublished = [];
-    for (const item of [...mergedPublished, ...remainingDirectory, ...remainingDemo]) {
+    for (const item of [...mergedPublished, ...remainingDirectory]) {
+      if (item.dataOrigin === 'demo_test') continue;
       const normKey = `${item.cityId.trim().toLowerCase()}::${item.title.trim().toLowerCase()}`;
       if (seenIds.has(item.id) || seenTitleCity.has(normKey)) {
         continue;
@@ -2423,7 +2420,7 @@ function AmaroPlatform() {
       uniqueItems.push(item);
     }
     return uniqueItems;
-  }, [allCatalogueServices, ciDirectory, countrySetting?.includeDemoData, publishedServices, registryModule]);
+  }, [allCatalogueServices, ciDirectory, publishedServices, registryModule]);
 
   // Admin-only full catalogue view (includes draft/archived overrides & static drafts so Admin can manage or re-publish hidden items)
   const adminExpandedCatalogue = useMemo(() => {
@@ -6211,7 +6208,7 @@ function AmaroPlatform() {
   // Read-only Shared Itinerary Mode (?share=<shareId>)
   if (sharedFolderToken) {
     return (
-      <div className="min-h-screen bg-[#FAF8F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="min-h-screen bg-[#FAF7F2] dark:bg-[#050D17] text-slate-900 dark:text-slate-100">
         <Suspense fallback={LazyViewFallback}>
           <SharedFolderReadOnlyView
             shareId={sharedFolderToken}
@@ -6232,7 +6229,7 @@ function AmaroPlatform() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F4] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[#FAF7F2] dark:bg-[#050D17] text-slate-900 dark:text-slate-100">
       <AmaroHeader
         activeTab={activeTab}
         onSelectTab={(tab) => {
@@ -6988,8 +6985,8 @@ function AmaroPlatform() {
         </Suspense>
       </main>
 
-      {/* Institutional, Ethical & Legal Footer (Blocs 9 & 10) */}
-      <footer className="no-print border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-8 px-4 sm:px-6 lg:px-8 mt-12">
+      {/* Institutional, Ethical & Legal Footer */}
+      <footer className="no-print border-t border-stone-200 dark:border-teal-950/60 bg-white dark:bg-[#071826] py-8 px-4 sm:px-6 lg:px-8 mt-12">
         <div className="max-w-7xl mx-auto flex flex-col gap-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div>

@@ -3,6 +3,7 @@ import type {
   TouristSiteEditorial,
 } from '../types/amaro';
 import { COTE_DIVOIRE_COUNTRY_DEF } from './coteDivoireCountryDef';
+import { COTE_DIVOIRE_EXPANDED_CENSUS } from './coteDivoireExpandedCensus';
 
 export { COTE_DIVOIRE_COUNTRY_DEF };
 
@@ -3284,4 +3285,5 @@ export const COTE_DIVOIRE_PUBLIC_DIRECTORY: CatalogueItem[] = [
   ...COTE_DIVOIRE_ACCOMMODATIONS_DIRECTORY,
   ...COTE_DIVOIRE_TOURIST_SITES_DIRECTORY,
   ...COTE_DIVOIRE_SERVICES_DIRECTORY,
+  ...COTE_DIVOIRE_EXPANDED_CENSUS,
 ];

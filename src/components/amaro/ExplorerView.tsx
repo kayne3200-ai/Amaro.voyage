@@ -112,10 +112,6 @@ import {
   type AdminCatalogueModalMode,
   type AdminCatalogueUpsertInput,
 } from './AdminCatalogueModal';
-import {
-  evaluateCityBookability,
-  evaluateCountryCitiesBookability,
-} from '../../lib/cityReadinessHelper';
 import { DestinationMapExplorer } from './DestinationMapExplorer';
 import {
   loadFavoriteIds,
@@ -326,7 +322,7 @@ export function ExplorerView({
   externalJump,
 }: ExplorerViewProps) {
   const t = TRANSLATIONS[locale] || TRANSLATIONS.fr;
-  const allowDemoData = Boolean(countrySetting?.includeDemoData);
+  const allowDemoData = false;
   const effectiveCountryStates = countryOperationalStates || countrySetting?.countryOperationalStates;
 
   const [space, setSpace] = useState<ExplorerSpace>('overview');
@@ -595,22 +591,6 @@ export function ExplorerView({
     }
   }, [activeCountry.code, activeCountry.cities]);
 
-  const cityReadinessByCityId = useMemo(
-    () =>
-      evaluateCountryCitiesBookability(
-        activeCountry.code,
-        activeCountry.cities.map((c) => c.id),
-        catalogue
-      ),
-    [activeCountry.code, activeCountry.cities, catalogue]
-  );
-
-  const selectedCityReadiness =
-    selectedCityId && selectedCityId !== 'all'
-      ? cityReadinessByCityId[selectedCityId] ||
-        evaluateCityBookability(activeCountry.code, selectedCityId, catalogue)
-      : null;
-
   // Category lock according to active dedicated space (B1: preserve sub-category selection inside 'services')
   const effectiveCategoryFilter = useMemo((): ServiceCategory | 'all' | 'services_group' => {
     if (space === 'accommodations') return 'accommodation';
@@ -634,8 +614,8 @@ export function ExplorerView({
     const matchesFilters = (item: CatalogueItem, targetCityFilter: string) => {
       // Masquer les fiches brouillons / doublons archivés pour le public (visibles Admin uniquement)
       if (!isAdmin && item.status !== 'published') return false;
-      // 5.8: Completely hide demo_test listings in production unless explicitly enabled by Admin
-      if (item.dataOrigin === 'demo_test' && !allowDemoData && !isAdmin) return false;
+      // Exclude demo/simulated records unconditionally from public & explorer UI
+      if (item.dataOrigin === 'demo_test') return false;
       if (item.countryCode !== selectedCountryCode) return false;
       if (
         !isAdmin &&
@@ -654,9 +634,7 @@ export function ExplorerView({
         return false;
       }
 
-      if (originFilter === 'real_only') {
-        if (item.dataOrigin === 'demo_test') return false;
-      } else if (originFilter !== 'all' && item.dataOrigin !== originFilter) {
+      if (originFilter !== 'real_only' && originFilter !== 'all' && item.dataOrigin !== originFilter) {
         return false;
       }
 
@@ -1441,8 +1419,8 @@ export function ExplorerView({
 
   return (
     <div className="pb-24 md:pb-12">
-      {/* Contextual Locale / Currency & Rate Transparency Bar (6.7) */}
-      <div className="bg-slate-900 text-slate-200 border-b border-slate-800 px-4 md:px-8 py-2">
+      {/* Contextual Locale / Currency & Rate Transparency Bar */}
+      <div className="bg-[#071826] text-slate-200 border-b border-teal-900/50 px-4 md:px-8 py-2">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2 text-slate-300 tabular-nums">
             <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1458,13 +1436,13 @@ export function ExplorerView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-md">
+            <div className="flex items-center gap-1 bg-white/5 border border-white/10 p-1 rounded-md">
               {(['fr', 'en'] as LocaleCode[]).map((loc) => (
                 <button
                   key={loc}
                   type="button"
                   onClick={() => onChangeLocale(loc)}
-                  className={`min-h-[44px] min-w-[44px] px-3 py-2 text-xs font-semibold rounded transition-colors uppercase inline-flex items-center justify-center ${
+                  className={`min-h-[40px] min-w-[40px] px-2.5 py-1.5 text-xs font-semibold rounded transition-colors uppercase inline-flex items-center justify-center ${
                     locale === loc
                       ? 'bg-white text-slate-950'
                       : 'text-slate-300 hover:text-white'
@@ -1475,7 +1453,7 @@ export function ExplorerView({
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 bg-slate-800 p-1 rounded-md font-mono">
+            <div className="flex flex-wrap items-center gap-1 bg-white/5 border border-white/10 p-1 rounded-md font-mono">
               {Array.from(
                 new Set<CurrencyCode>([activeCountry.currency, 'EUR', 'USD', 'XOF'])
               ).map((cur) => (
@@ -1483,9 +1461,9 @@ export function ExplorerView({
                   key={cur}
                   type="button"
                   onClick={() => onChangeCurrency(cur)}
-                  className={`min-h-[44px] min-w-[44px] px-2.5 py-2 text-xs font-semibold rounded transition-colors inline-flex items-center justify-center ${
+                  className={`min-h-[40px] min-w-[40px] px-2.5 py-1.5 text-xs font-semibold rounded transition-colors inline-flex items-center justify-center ${
                     currency === cur
-                      ? 'bg-amber-400 text-slate-950'
+                      ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 font-bold'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -1497,8 +1475,8 @@ export function ExplorerView({
         </div>
       </div>
 
-      {/* Clear Dedicated Navigation Sub-Spaces (Section 8) */}
-      <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 md:px-8 py-2.5">
+      {/* Clear Dedicated Navigation Sub-Spaces */}
+      <div className="bg-white dark:bg-[#071826] border-b border-stone-200 dark:border-teal-950/60 px-4 md:px-8 py-2.5">
         <div className="max-w-7xl mx-auto flex items-center gap-2 overflow-x-auto">
           {[
             {
@@ -2034,20 +2012,12 @@ export function ExplorerView({
                         })
                       : { compatible: true, reason: undefined as string | undefined };
                   const cityIncompatible = !cityCompat.compatible && selectedCityId !== city.id;
-                  const cityReadiness = cityReadinessByCityId[city.id];
-                  const isUnreadyCity = Boolean(cityReadiness && !cityReadiness.bookable);
                   return (
                     <button
                       key={city.id}
                       type="button"
                       disabled={cityIncompatible}
-                      title={
-                        cityIncompatible
-                          ? cityCompat.reason
-                          : isUnreadyCity
-                          ? cityReadiness.reasonText
-                          : city.name
-                      }
+                      title={cityIncompatible ? cityCompat.reason : city.name}
                       onClick={() =>
                         setSelectedCityId((prev) => (prev === city.id ? 'all' : city.id))
                       }
@@ -2056,17 +2026,11 @@ export function ExplorerView({
                           ? 'bg-teal-700 text-white'
                           : cityIncompatible
                           ? 'bg-slate-100 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 text-slate-400 opacity-55 cursor-not-allowed'
-                          : isUnreadyCity
-                          ? 'bg-amber-50/70 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:border-amber-500'
                           : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-teal-600'
                       }`}
                     >
                       {city.name}
-                      {cityIncompatible
-                        ? ' (hors zone ce jour)'
-                        : isUnreadyCity
-                        ? ' · Bientôt disponible'
-                        : ''}
+                      {cityIncompatible ? ' (hors zone ce jour)' : ''}
                     </button>
                   );
                 })}
@@ -2206,12 +2170,6 @@ export function ExplorerView({
                 </option>
                 <option value="verified_partner">Partenaires AMARO uniquement</option>
                 <option value="public_directory">Recensés, non vérifiés (Annuaire public)</option>
-                {allowDemoData && (
-                  <>
-                    <option value="all">Mode test Admin : Tout afficher (avec Démo)</option>
-                    <option value="demo_test">Mode test Admin : Fiches Démo uniquement</option>
-                  </>
-                )}
               </select>
 
               {space === 'accommodations' || selectedCategory === 'accommodation' ? (
@@ -2380,18 +2338,6 @@ export function ExplorerView({
               </div>
             </div>
 
-            {selectedCityReadiness && !selectedCityReadiness.bookable && (
-              <div
-                role="status"
-                className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs sm:text-sm text-amber-950 dark:text-amber-200 space-y-1"
-              >
-                <p className="font-bold">Bientôt disponible — Ville en cours de recensement</p>
-                <p className="text-xs text-amber-900 dark:text-amber-300">
-                  {selectedCityReadiness.reasonText}
-                </p>
-              </div>
-            )}
-
             {isAbidjanTransportFallback && (
               <div
                 role="status"
@@ -2439,11 +2385,26 @@ export function ExplorerView({
                     const isFav = favoriteIds.includes(item.id);
                     const ratingStats = reviewStatsByServiceId[item.id];
 
+                    const categoryStripe =
+                      item.category === 'accommodation'
+                        ? 'from-amber-400 to-orange-500'
+                        : item.category === 'restaurant'
+                        ? 'from-orange-500 to-rose-500'
+                        : item.category === 'transport'
+                        ? 'from-sky-500 to-teal-500'
+                        : item.category === 'site'
+                        ? 'from-emerald-500 to-teal-500'
+                        : 'from-teal-500 to-amber-500';
+
                     return (
                       <article
                         key={item.id}
-                        className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
+                        className="relative rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-stone-200/90 dark:border-slate-800 flex flex-col justify-between amaro-card-lift"
                       >
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-0 inset-x-0 z-10 h-[3px] bg-gradient-to-r ${categoryStripe}`}
+                        />
                         <div>
                           {/* Visual Header */}
                           <div className="h-44 bg-slate-200 dark:bg-slate-800 relative overflow-hidden group">
@@ -2459,34 +2420,22 @@ export function ExplorerView({
                                 className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                               />
                             ) : (
-                              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 to-slate-800 text-white p-4 text-center space-y-1.5">
-                                <Camera className="w-6 h-6 text-slate-400" />
-                                <span className="text-xs font-semibold text-slate-200 line-clamp-1">
+                              <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#071826] via-[#0B253A] to-[#0F3A35] text-white p-4 text-center space-y-1.5">
+                                <Compass className="w-6 h-6 text-amber-300" />
+                                <span className="font-display text-sm font-bold text-slate-100 line-clamp-1">
                                   {item.title}
                                 </span>
-                                <span className="text-xs text-amber-300 leading-snug max-w-[230px]">
-                                  Il n’y a pas de photo sur le site du prestataire
+                                <span className="text-xs text-teal-200/80 capitalize">
+                                  {t.categories[item.category]} · {item.cityId}
                                 </span>
                               </div>
                             )}
-                            {isPhotoVerified && !failedImages[item.id] ? (
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent pointer-events-none" />
+                            {isPhotoVerified && !failedImages[item.id] && (
                               <div className="absolute top-2.5 left-2.5">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-500/30 backdrop-blur-xs">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-950/80 text-emerald-200 backdrop-blur-xs">
                                   <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                                  <span>Photo site prestataire</span>
-                                </span>
-                              </div>
-                            ) : imgMeta.indicator === 'photo_a_ajouter' || !photoSrc || failedImages[item.id] ? (
-                              <div className="absolute top-2.5 left-2.5">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-slate-900/85 text-amber-300 border border-amber-500/30 backdrop-blur-xs">
-                                  <Camera className="w-3 h-3 text-amber-400" />
-                                  <span>Pas de photo sur le site</span>
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-black/60 text-slate-200 border border-white/10 backdrop-blur-xs">
-                                  Photo d'illustration
+                                  <span>Cliché prestataire</span>
                                 </span>
                               </div>
                             )}
@@ -2729,32 +2678,11 @@ export function ExplorerView({
                               );
                             }
 
-                            const itemCityReadiness = evaluateCityBookability(
-                              item.countryCode || selectedCountryCode,
-                              item.cityId,
-                              catalogue
-                            );
-                            if (!itemCityReadiness.bookable) {
-                              return (
-                                <div className="space-y-1">
-                                  <button
-                                    type="button"
-                                    disabled
-                                    title={itemCityReadiness.reasonText}
-                                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 rounded-xl cursor-not-allowed"
-                                  >
-                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Bientôt disponible</span>
-                                  </button>
-                                </div>
-                              );
-                            }
-
                             return (
                               <button
                                 type="button"
                                 onClick={() => openActionModal(item, 'folder')}
-                                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 rounded-xl transition-colors whitespace-nowrap"
+                                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#071826] hover:bg-slate-800 dark:bg-gradient-to-r dark:from-amber-400 dark:to-orange-400 dark:text-slate-950 rounded-xl transition-all whitespace-nowrap active:scale-95"
                               >
                                 <CalendarPlus className="w-3.5 h-3.5" />
                                 <span>{t.common.addToFolder}</span>
@@ -3169,15 +3097,6 @@ export function ExplorerView({
         arrivalFlightTime={activeFolderArrivalFlightTime}
         returnFlightTime={activeFolderReturnFlightTime}
         isFolderReadOnly={isFolderReadOnly}
-        cityBookability={
-          detailItem
-            ? evaluateCityBookability(
-                detailItem.countryCode || selectedCountryCode,
-                detailItem.cityId,
-                catalogue
-              )
-            : null
-        }
         onOpenJourneyTab={onOpenJourneyTab}
         onClose={() => {
           setDetailItem(null);

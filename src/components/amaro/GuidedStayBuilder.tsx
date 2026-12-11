@@ -63,7 +63,6 @@ import {
 } from '../../lib/formValidation';
 import { ContactAmaroBlock } from './ContactAmaroBlock';
 import { NumericField } from './NumericField';
-import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 
 export const GUEST_GUIDED_DRAFT_KEY = 'amaro_guided_journey_draft_v1';
 
@@ -1686,18 +1685,11 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 onChange={(e) => updateStayField({ lodgingCityId: e.target.value })}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               >
-                {country.cities.map((c) => {
-                  const readiness =
-                    catalogue.length > 0
-                      ? evaluateCityBookability(country.code, c.id, catalogue)
-                      : null;
-                  const unready = Boolean(readiness && !readiness.bookable);
-                  return (
-                    <option key={c.id} value={c.id} disabled={unready && c.id !== lodgingCityId}>
-                      {c.name} ({c.region}){unready ? ' — Bientôt disponible' : ''}
-                    </option>
-                  );
-                })}
+                {country.cities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.region})
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -2123,34 +2115,11 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
             )}
           </div>
 
-          {catalogue.length > 0 &&
-            (() => {
-              const lodgingReadiness = evaluateCityBookability(
-                country.code,
-                lodgingCityId,
-                catalogue
-              );
-              if (lodgingReadiness.bookable) return null;
-              return (
-                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-bold">Bientôt disponible pour {getCityName(lodgingCityId)}</p>
-                    <p className="mt-0.5">{lodgingReadiness.reasonText}</p>
-                  </div>
-                </div>
-              );
-            })()}
-
           <div className="flex justify-end pt-2">
             <button
               type="button"
-              disabled={
-                catalogue.length > 0 &&
-                !evaluateCityBookability(country.code, lodgingCityId, catalogue).bookable
-              }
               onClick={() => setStep(2)}
-              className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 disabled:opacity-45 rounded-xl transition-colors"
+              className="min-h-[46px] inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 rounded-xl transition-colors"
             >
               <span>Valider l’arrivée et choisir l’hébergement</span>
               <ArrowRight className="w-4 h-4" />
@@ -2229,19 +2198,11 @@ export const GuidedStayBuilder: React.FC<GuidedStayBuilderProps> = ({
                 onChange={(e) => updateStayField({ lodgingCityId: e.target.value })}
                 className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl disabled:opacity-60"
               >
-                {country.cities.map((c) => {
-                  const readiness =
-                    catalogue.length > 0
-                      ? evaluateCityBookability(country.code, c.id, catalogue)
-                      : null;
-                  const unready = Boolean(readiness && !readiness.bookable);
-                  return (
-                    <option key={c.id} value={c.id} disabled={unready && c.id !== lodgingCityId}>
-                      {c.name}
-                      {unready ? ' (Bientôt disponible)' : ''}
-                    </option>
-                  );
-                })}
+                {country.cities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
               </select>
             </div>
             <div>

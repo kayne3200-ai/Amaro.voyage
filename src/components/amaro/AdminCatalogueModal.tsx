@@ -432,7 +432,6 @@ export const AdminCatalogueModal: React.FC<AdminCatalogueModalProps> = ({
                     <option value="public_directory">Répertoire public (Circuit A)</option>
                     <option value="verified_partner">Partenaire conventionné (Circuit B)</option>
                     <option value="pending_verification">En attente validation</option>
-                    <option value="demo_test">Démo technique</option>
                   </select>
                 </div>
 

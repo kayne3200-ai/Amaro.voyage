@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import { ArrowRight, Compass, MapPin, Navigation, Sparkles } from 'lucide-react';
 import type { CatalogueItem, LocaleCode, ServiceCategory } from '../../types/amaro';
 import { COTE_DIVOIRE_COUNTRY_DEF } from '../../data/coteDivoireCountryDef';
-import { evaluateCountryCitiesBookability } from '../../lib/cityReadinessHelper';
 
 interface CityNode {
   id: string;
@@ -129,14 +128,6 @@ export function DestinationMapExplorer({
     selectedCityId && selectedCityId !== 'all' ? selectedCityId : 'abidjan'
   );
 
-  const cityReadinessMap = useMemo(() => {
-    return evaluateCountryCitiesBookability(
-      'CI',
-      COTE_DIVOIRE_COUNTRY_DEF.cities.map((c) => c.id),
-      catalogue
-    );
-  }, [catalogue]);
-
   const categoryCountsByCity = useMemo(() => {
     const counts: Record<
       string,
@@ -161,7 +152,6 @@ export function DestinationMapExplorer({
 
   const activeNode =
     CI_CITY_NODES.find((n) => n.id === focusedCityId) || CI_CITY_NODES[7];
-  const activeReadiness = cityReadinessMap[activeNode.id];
   const activeCounts = categoryCountsByCity[activeNode.id] || {
     accommodation: 0,
     restaurant: 0,
@@ -191,20 +181,13 @@ export function DestinationMapExplorer({
               </p>
               <p className="text-xs text-slate-300">
                 {isFr
-                  ? 'Cliquez sur une ville pour consulter sa couverture et explorer ses fiches.'
-                  : 'Select a city to inspect readiness and explore listings.'}
+                  ? 'Cliquez sur une escale pour explorer ses hébergements, tables, sites et transports.'
+                  : 'Select a city hub to explore stays, dining, landmarks, and transport.'}
               </p>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-slate-300">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-teal-400 ring-2 ring-teal-400/30" />
-                <span>{isFr ? 'Ouverte' : 'Open'}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-400/80 ring-2 ring-amber-400/20" />
-                <span>{isFr ? 'Bientôt disponible' : 'Coming soon'}</span>
-              </span>
-            </div>
+            <span className="text-xs font-medium text-teal-200 tabular-nums">
+              10 pôles régionaux
+            </span>
           </div>
 
           <div className="relative w-full max-w-[460px] mx-auto">
@@ -212,17 +195,18 @@ export function DestinationMapExplorer({
               viewBox="0 0 420 450"
               role="img"
               aria-label="Carte des 10 pôles touristiques de Côte d'Ivoire"
-              className="w-full h-auto select-none drop-shadow-lg"
+              className="w-full h-auto select-none drop-shadow-xl"
             >
               <defs>
                 <linearGradient id="ciLandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#123A4A" />
-                  <stop offset="55%" stopColor="#144446" />
-                  <stop offset="100%" stopColor="#1B3E33" />
+                  <stop offset="0%" stopColor="#134554" />
+                  <stop offset="50%" stopColor="#12504A" />
+                  <stop offset="100%" stopColor="#1B4635" />
                 </linearGradient>
                 <linearGradient id="ciRouteGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#2DD4BF" stopOpacity="0.45" />
-                  <stop offset="100%" stopColor="#FBBF24" stopOpacity="0.55" />
+                  <stop offset="0%" stopColor="#2DD4BF" stopOpacity="0.65" />
+                  <stop offset="50%" stopColor="#FBBF24" stopOpacity="0.8" />
+                  <stop offset="100%" stopColor="#FB923C" stopOpacity="0.65" />
                 </linearGradient>
               </defs>
 
@@ -231,7 +215,7 @@ export function DestinationMapExplorer({
                 d="M 20 428 Q 115 415 215 390 T 395 380"
                 fill="none"
                 stroke="#38BDF8"
-                strokeOpacity="0.18"
+                strokeOpacity="0.22"
                 strokeWidth="1.5"
                 strokeDasharray="4 4"
               />
@@ -240,7 +224,7 @@ export function DestinationMapExplorer({
                 y="432"
                 textAnchor="middle"
                 fill="#7DD3FC"
-                fillOpacity="0.45"
+                fillOpacity="0.52"
                 fontSize="10"
                 letterSpacing="2"
                 fontWeight="600"
@@ -253,13 +237,19 @@ export function DestinationMapExplorer({
                 d="M 102 68 L 160 52 L 222 44 L 278 58 L 324 88 L 340 144 L 352 212 L 348 282 L 368 358 L 355 378 L 315 374 L 284 366 L 236 368 L 182 372 L 136 388 L 96 408 L 62 418 L 54 378 L 58 320 L 48 272 L 64 222 L 72 164 L 84 112 Z"
                 fill="url(#ciLandGrad)"
                 stroke="#2DD4BF"
-                strokeOpacity="0.45"
+                strokeOpacity="0.55"
                 strokeWidth="2"
                 strokeLinejoin="round"
               />
 
-              {/* Main Tourism Corridors from Abidjan */}
-              <g stroke="url(#ciRouteGrad)" strokeWidth="1.5" strokeDasharray="3 3" fill="none">
+              {/* Main Tourism Corridors from Abidjan with smooth animated dash flow */}
+              <g
+                stroke="url(#ciRouteGrad)"
+                strokeWidth="1.75"
+                strokeDasharray="4 4"
+                fill="none"
+                className="amaro-dash-flow"
+              >
                 <line x1="288" y1="358" x2="208" y2="256" />
                 <line x1="208" y1="256" x2="224" y2="192" />
                 <line x1="224" y1="192" x2="205" y2="96" />
@@ -274,8 +264,6 @@ export function DestinationMapExplorer({
               {/* City Markers */}
               {CI_CITY_NODES.map((node) => {
                 const isSelected = node.id === activeNode.id;
-                const readiness = cityReadinessMap[node.id];
-                const bookable = Boolean(readiness?.bookable);
                 const counts = categoryCountsByCity[node.id];
                 const labelOnLeft =
                   node.id === 'man' ||
@@ -306,25 +294,27 @@ export function DestinationMapExplorer({
                     }}
                     role="button"
                     tabIndex={0}
-                    aria-label={`${node.name} (${bookable ? 'ouverte' : 'bientôt disponible'})`}
+                    aria-label={`${node.name} (${counts?.total || 0} fiches)`}
                     className="cursor-pointer focus:outline-none group"
                   >
                     {isSelected && (
                       <circle
                         cx={node.x}
                         cy={node.y}
-                        r={15}
-                        fill={bookable ? '#2DD4BF' : '#FBBF24'}
-                        fillOpacity="0.22"
+                        r={17}
+                        fill="#FBBF24"
+                        fillOpacity="0.28"
+                        className="amaro-beacon-ring"
                       />
                     )}
                     <circle
                       cx={node.x}
                       cy={node.y}
-                      r={isSelected ? 7.5 : 5.5}
-                      fill={bookable ? '#2DD4BF' : '#FBBF24'}
+                      r={isSelected ? 8.5 : 5.5}
+                      fill={isSelected ? '#FBBF24' : '#2DD4BF'}
                       stroke="#071826"
                       strokeWidth="2"
+                      className="transition-transform duration-200"
                     />
                     <text
                       x={node.x + (node.id === 'abidjan' ? 0 : labelXOffset)}
@@ -336,7 +326,7 @@ export function DestinationMapExplorer({
                           ? 'end'
                           : 'start'
                       }
-                      fill={isSelected ? '#FFFFFF' : '#E2E8F0'}
+                      fill={isSelected ? '#FDE68A' : '#E2E8F0'}
                       fontSize={isSelected ? '12' : '10.5'}
                       fontWeight={isSelected ? '700' : '600'}
                     >
@@ -357,18 +347,15 @@ export function DestinationMapExplorer({
             <div className="flex flex-wrap gap-1.5">
               {CI_CITY_NODES.map((node) => {
                 const active = node.id === activeNode.id;
-                const bookable = Boolean(cityReadinessMap[node.id]?.bookable);
                 return (
                   <button
                     key={node.id}
                     type="button"
                     onClick={() => setFocusedCityId(node.id)}
-                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
                       active
-                        ? 'bg-[#0B192C] text-white dark:bg-amber-400 dark:text-slate-950'
-                        : bookable
-                        ? 'bg-stone-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-stone-200 dark:hover:bg-slate-700'
-                        : 'bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/60'
+                        ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 shadow-xs'
+                        : 'bg-stone-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-stone-200 dark:hover:bg-slate-700'
                     }`}
                   >
                     {node.name}
@@ -377,96 +364,80 @@ export function DestinationMapExplorer({
               })}
             </div>
 
-            <div className="space-y-1.5 pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-teal-700 dark:text-teal-400 flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>{activeNode.region}</span>
-                </span>
-                <span
-                  className={`text-xs font-semibold px-2.5 py-0.5 rounded-md ${
-                    activeReadiness?.bookable
-                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                      : 'bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                  }`}
-                >
-                  {activeReadiness?.bookable
-                    ? isFr
-                      ? 'Ville réservable'
-                      : 'Open for booking'
-                    : isFr
-                    ? 'Bientôt disponible'
-                    : 'Coming soon'}
-                </span>
+            <div key={activeNode.id} className="space-y-1.5 pt-1 amaro-fade-up">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400">
+                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                <span>{activeNode.region}</span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
+                <span className="text-amber-700 dark:text-amber-400">{activeNode.tag}</span>
               </div>
 
               <h3 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
                 {activeNode.name}
               </h3>
-              <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                {activeNode.tag}
-              </p>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                 {activeNode.summary}
               </p>
             </div>
 
-            {/* Real Live Category Counts */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 tabular-nums">
+            {/* Real Live Category Counts with Color-Coded Top Ribbons */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 tabular-nums">
               {[
                 {
                   cat: 'accommodation' as ServiceCategory,
                   label: isFr ? 'Hébergements' : 'Stays',
                   count: activeCounts.accommodation,
+                  stripe: 'bg-amber-500',
+                  accentText: 'text-amber-700 dark:text-amber-400',
                 },
                 {
                   cat: 'restaurant' as ServiceCategory,
                   label: isFr ? 'Tables' : 'Dining',
                   count: activeCounts.restaurant,
+                  stripe: 'bg-orange-500',
+                  accentText: 'text-orange-700 dark:text-orange-400',
                 },
                 {
                   cat: 'site' as ServiceCategory,
                   label: isFr ? 'Sites' : 'Sites',
                   count: activeCounts.site,
+                  stripe: 'bg-teal-500',
+                  accentText: 'text-teal-700 dark:text-teal-400',
                 },
                 {
                   cat: 'transport' as ServiceCategory,
                   label: isFr ? 'Transports' : 'Transport',
                   count: activeCounts.transport,
+                  stripe: 'bg-sky-600',
+                  accentText: 'text-sky-700 dark:text-sky-400',
                 },
               ].map((stat) => (
                 <button
                   key={stat.cat}
                   type="button"
                   onClick={() => onSelectCity(activeNode.id, stat.cat)}
-                  className="p-2.5 rounded-xl bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-800 hover:border-teal-600 text-left transition-colors"
+                  className="group relative overflow-hidden p-3 rounded-xl bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-800 hover:border-amber-400 text-left transition-all duration-150 hover:-translate-y-0.5"
                 >
-                  <span className="font-mono text-base font-bold text-slate-900 dark:text-white block">
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-0 inset-x-0 h-[3px] ${stat.stripe}`}
+                  />
+                  <span className={`font-mono text-lg font-bold block ${stat.accentText}`}>
                     {stat.count}
                   </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                     {stat.label}
                   </span>
                 </button>
               ))}
             </div>
-
-            {!activeReadiness?.bookable && activeReadiness?.missingCategories.length ? (
-              <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
-                {isFr
-                  ? `Cette escale ouvrira à la réservation dès qu’elle comptera au moins 1 hôtel, 1 table, 1 site et 1 transport vérifiés. Manquant : ${activeReadiness.missingCategories
-                      .map((m) => m.label)
-                      .join(', ')}.`
-                  : activeReadiness.reasonText}
-              </p>
-            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-stone-100 dark:border-slate-800">
             <button
               type="button"
               onClick={() => onSelectCity(activeNode.id)}
-              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B192C] hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-bold transition-colors whitespace-nowrap"
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#071826] hover:bg-slate-800 dark:bg-gradient-to-r dark:from-amber-400 dark:to-orange-400 text-white dark:text-slate-950 text-xs font-bold transition-all whitespace-nowrap active:scale-95"
             >
               <Compass className="w-4 h-4 shrink-0" />
               <span>
@@ -476,13 +447,13 @@ export function DestinationMapExplorer({
               </span>
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </button>
-            {onStartStayInCity && activeReadiness?.bookable && (
+            {onStartStayInCity && (
               <button
                 type="button"
                 onClick={() => onStartStayInCity(activeNode.id)}
-                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-teal-700/40 bg-teal-50/70 hover:bg-teal-100 dark:bg-teal-950/40 dark:hover:bg-teal-950/70 text-teal-900 dark:text-teal-200 text-xs font-semibold transition-colors whitespace-nowrap"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-teal-600/40 bg-teal-50/80 hover:bg-teal-100 dark:bg-teal-950/40 dark:hover:bg-teal-950/70 text-teal-900 dark:text-teal-200 text-xs font-semibold transition-colors whitespace-nowrap active:scale-95"
               >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-300" />
                 <span>{isFr ? 'Planifier ici' : 'Plan stay'}</span>
               </button>
             )}

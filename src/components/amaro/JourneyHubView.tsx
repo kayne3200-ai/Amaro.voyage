@@ -91,7 +91,6 @@ import { buildTripIcsContent, downloadIcsFile } from '../../lib/travelExports';
 import type { LegalDocKey } from './LegalAndCharterModal';
 import type { OfflineTravelSnapshot } from '../../lib/offlineTravelVault';
 import { NumericField } from './NumericField';
-import { evaluateCityBookability } from '../../lib/cityReadinessHelper';
 import {
   addDaysIso,
   computeAutoDailyBudget,
@@ -1709,13 +1708,6 @@ export function JourneyHubView({
       example: 'Ex. : Découverte Abidjan & Grand-Bassam',
     });
     if (!titleCheck.valid) nextErrors.title = titleCheck.error;
-
-    if (catalogue.length > 0) {
-      const cityReadiness = evaluateCityBookability(countryCode, primaryCityId, catalogue);
-      if (!cityReadiness.bookable) {
-        nextErrors.primaryCityId = cityReadiness.reasonText;
-      }
-    }
 
     const datesCheck = validateStayDates({
       arrivalDate: startDate,
@@ -3420,23 +3412,11 @@ export function JourneyHubView({
                   }}
                   className="min-h-[44px] px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl"
                 >
-                  {selectedCountry.cities.map((city) => {
-                    const readiness =
-                      catalogue.length > 0
-                        ? evaluateCityBookability(countryCode, city.id, catalogue)
-                        : null;
-                    const unready = Boolean(readiness && !readiness.bookable);
-                    return (
-                      <option
-                        key={city.id}
-                        value={city.id}
-                        disabled={unready && city.id !== primaryCityId}
-                      >
-                        {city.name}
-                        {unready ? ' (Bientôt disponible)' : ''}
-                      </option>
-                    );
-                  })}
+                  {selectedCountry.cities.map((city) => (
+                    <option key={city.id} value={city.id}>
+                      {city.name}
+                    </option>
+                  ))}
                 </select>
               </div>
               {createFormErrors.primaryCityId && (
